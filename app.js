@@ -379,7 +379,7 @@ function renderNav() {
   const side = document.getElementById('sidebar');
   const tags = allTags();
   fill(side, 
-    h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg', alt: '' }), 'Tideline'),
+    h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg?v=2', alt: '' }), 'Tideline'),
     NAV.slice(0, 4).map((n) => btn(...n)),
     tags.length ? h('div', { class: 'nav-label' }, 'Tags') : null,
     tags.map(([g, n]) => h('button', {

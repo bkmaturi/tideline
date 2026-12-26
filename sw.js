@@ -1,14 +1,17 @@
 /* Service worker: offline support + serves .ics files for calendar apps. */
 importScripts('shared.js');
 
-const CACHE = 'tideline-v3';
+const CACHE = 'tideline-v4';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'app.js', 'shared.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's HTTP cache so every new version stores fresh files
+  e.waitUntil(caches.open(CACHE)
+    .then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
