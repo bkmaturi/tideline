@@ -1,48 +1,126 @@
-# Tideline
+<p align="center">
+  <img src="docs/banner.png" alt="Tideline — Plan it. Track it. See how far you've come." width="100%">
+</p>
 
-A private, offline planner for tasks, reminders and progress updates, built for iPad.
-It's a single web app with no account and no server database. Your tasks are stored only on your device.
+<p align="center">
+  <a href="https://bkmaturi.github.io/tideline/"><b>Open Tideline →</b></a>
+  &nbsp;·&nbsp; <a href="#install-on-ipad">Install on iPad</a>
+  &nbsp;·&nbsp; <a href="#highlights">Highlights</a>
+  &nbsp;·&nbsp; <a href="#privacy">Privacy</a>
+</p>
 
-## Features
-- **Today**: overdue, due today, in progress and completed today, with a progress bar
-- **Quick add** that understands plain language: `Review report fri 3pm #work !p1`
-  - Dates: `today`, `tomorrow`, `fri`, `next mon`, `next week`, `in 3 days`, `dec 31`, `31 dec`, `1/5`, `2027-01-05`
-  - Times: `3pm`, `9:30am`, `15:00`, `noon`, `tonight`
-  - Repeats: `daily`, `every weekday`, `weekly`, `monthly`
-  - `#tag` and `!p1`/`!p2`/`!p3` for priority
-- **Calendar**: month and week views. Drag a task to another day to reschedule it, or tap a day to add a task to it.
-- **Task details**: notes, date and time, reminder, repeat, priority, tags and step-by-step subtasks
-- **Progress updates**: a dated timeline for each task. Status changes and reschedules are logged automatically.
-- **Reminders**: pop up inside the app while it's open. "Add to Apple Calendar" lets iPadOS remind you when the app is closed.
-- **Backup**: export and restore a JSON file (save it to Files or iCloud Drive)
-- Light and dark themes, and keyboard shortcuts (`N`, `/` or `⌘K` for quick add, `Esc` to close)
+<p align="center">
+  <img alt="Works offline" src="https://img.shields.io/badge/works-offline-0F766E">
+  <img alt="No tracking" src="https://img.shields.io/badge/tracking-none-0F766E">
+  <img alt="No account" src="https://img.shields.io/badge/account-not%20needed-0F766E">
+  <img alt="Installable PWA" src="https://img.shields.io/badge/PWA-installable-F59E0B">
+  <img alt="Zero dependencies" src="https://img.shields.io/badge/dependencies-0-2DD4BF">
+  <img alt="Vanilla JS" src="https://img.shields.io/badge/made%20with-HTML%20%C2%B7%20CSS%20%C2%B7%20JS-16181D">
+</p>
 
-## Privacy and security
-- Data lives in the app's on-device storage (IndexedDB). Nothing is sent anywhere.
-- No third-party scripts, fonts or analytics. A strict Content-Security-Policy is set in `index.html` and `_headers`.
-- Imported backups are checked and cleaned before use. All text is shown as plain text, never as HTML.
-- The installed Home Screen app has its own storage, separate from Safari tabs. Always open Tideline from its Home Screen icon.
+---
 
-## Hosting privately (free): Cloudflare Pages + Cloudflare Access
-1. Push this repository to a **private** GitHub repository.
-2. At dash.cloudflare.com (free account): **Workers & Pages → Create → Pages → Connect to Git**, then pick this repository.
-   - Framework preset: *None*
-   - Build command: *(leave empty)*
-   - Build output directory: `/`
-3. Deploy. You get a URL like `https://tideline-xxx.pages.dev`.
-4. Lock it to just you with **Zero Trust → Access → Applications → Add an application → Self-hosted**:
-   - Domain: your `*.pages.dev` hostname
-   - Policy: *Allow*, Include → *Emails* → your email address
-   - Login method: *One-time PIN* (a code is emailed to you; no password to manage)
-   - Session duration: up to 1 month, so you rarely need to sign in again
-5. On the iPad, open the URL in **Safari**, sign in with the emailed code, then tap **Share → Add to Home Screen**.
-   Open the new icon and sign in once more inside the installed app.
+## Why "Tideline"?
 
-After that, the app works offline. Pushing changes to GitHub redeploys it automatically.
-When you change app files, bump `CACHE` in `sw.js` so the iPad picks up the new version.
+A **tideline** is the mark the sea leaves on the shore: the line that shows how far the water reached.
 
-## Run locally (any computer)
+Tideline does the same for your work. Every task keeps a timeline of updates, steps and status changes, so you can always look back and see **how far you've come**, not just what's left. The icon tells that story too: a path of finished checkpoints rising to the next goal, with the tide coming in beneath it.
+
+Plans come in waves. Tideline keeps them calm.
+
+## Highlights
+
+**🔒 Private by design**
+Your tasks never leave your device. There's no account, no server database, no analytics and no third-party code. The app can't send your data anywhere, even if it wanted to.
+
+**✍️ Type like you talk**
+`Review report fri 3pm #work !p1` becomes a task due Friday at 3 PM, tagged *work*, high priority. Tideline also understands `tomorrow`, `next mon`, `in 3 days`, `dec 31`, `noon`, `every weekday` and more.
+
+**🌊 A progress timeline on every task**
+Post updates like *"Draft done, waiting on feedback"*. Status changes and reschedules are logged automatically, so each task tells its own story.
+
+**📅 A calendar you can drag**
+Month and week views. Drag a task onto another day to reschedule it, or tap a day to plan it.
+
+**⏰ Reminders that actually reach you**
+Alerts pop up in the app while it's open. One tap sends a task to **Apple Calendar**, so iPadOS reminds you even when Tideline is closed.
+
+**✈️ Works offline, installs like an app**
+Add it to your Home Screen and it opens full-screen with its own icon. No internet needed after the first visit.
+
+**🪶 Tiny and dependency-free**
+Plain HTML, CSS and JavaScript: no frameworks, no build step and nothing to update. The whole app is under 100 KB.
+
+## A look inside
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/today.png" alt="Today view with progress bar"><br><sub><b>Today</b>: overdue, due today and in progress, at a glance</sub></td>
+    <td width="50%"><img src="docs/calendar.png" alt="Month calendar"><br><sub><b>Calendar</b>: drag tasks between days</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/task.png" alt="Task details with steps and updates"><br><sub><b>Task details</b>: steps, reminders, repeats and the progress timeline</sub></td>
+    <td width="50%"><img src="docs/dark.png" alt="Dark mode, iPad portrait"><br><sub><b>Dark mode</b>: iPad portrait</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots use the app's built-in sample tasks.</sub>
+
+## Install on iPad
+
+1. Open **[bkmaturi.github.io/tideline](https://bkmaturi.github.io/tideline/)** in **Safari**.
+2. Tap **Share** → **Add to Home Screen** → **Add**.
+3. Open Tideline from its new icon. That's it: it works offline from now on.
+
+> 💡 Always open Tideline from the Home Screen icon. The installed app keeps its own storage, separate from Safari tabs.
+
+It also works in any modern browser on Mac, Windows, Linux and Android.
+
+## Quick-add cheat sheet
+
+| Type | Meaning |
+|---|---|
+| `today`, `tomorrow`, `tonight` | Relative days |
+| `fri`, `next mon`, `next week`, `in 3 days` | Upcoming days |
+| `dec 31`, `31 dec`, `1/5`, `2027-01-05` | Specific dates |
+| `3pm`, `9:30am`, `15:00`, `noon` | Times (reminder added automatically) |
+| `daily`, `every weekday`, `weekly`, `monthly` | Repeats |
+| `#work` | Tag |
+| `!p1` `!p2` `!p3` | Priority: high, medium, low |
+
+**Keyboard:** `N`, `/` or `⌘K` opens quick add · `Esc` closes a task
+
+## Privacy
+
+| | |
+|---|---|
+| Where is my data? | Only in this app's storage on your device (IndexedDB) |
+| Can visitors to the link see my tasks? | No. Everyone gets their own empty, local copy |
+| Does anything get sent online? | No. A strict Content-Security-Policy blocks all outside connections |
+| How do I back up? | **Settings → Export backup**, then save the file to Files or iCloud Drive |
+
+Restored backups are validated and cleaned before use, and all text is shown as plain text, never run as code.
+
+## How it's built
+
 ```
-python3 -m http.server 8000
+index.html            app shell
+styles.css            theme: calm teal on warm paper, plus dark mode
+app.js                tasks, quick-add parser, views, calendar, reminders
+shared.js             date helpers + Apple Calendar (.ics) builder
+sw.js                 service worker: offline cache + .ics files
+manifest.webmanifest  Home Screen name and icon
 ```
-Then open http://localhost:8000.
+
+Run it locally: `python3 -m http.server 8000`, then open http://localhost:8000.
+
+## Roadmap
+
+- [ ] Weekly review: what got done, what slipped, what's next
+- [ ] Focus timer on a task
+- [ ] Task templates for recurring checklists
+- [ ] Import from Apple Calendar (`.ics`)
+
+---
+
+<p align="center"><sub>Made with care, for calm, focused days. 🌊</sub></p>

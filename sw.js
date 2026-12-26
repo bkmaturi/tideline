@@ -1,7 +1,7 @@
 /* Service worker: offline support + serves .ics files for Apple Calendar. */
 importScripts('shared.js');
 
-const CACHE = 'tideline-v1';
+const CACHE = 'tideline-v2';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'app.js', 'shared.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
