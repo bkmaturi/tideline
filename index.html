@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Tideline</title>
+  <meta name="theme-color" content="#FAF8F5">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tideline">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main">
+      <header class="topbar">
+        <form id="quick" class="quick" autocomplete="off">
+          <span class="quick-plus" aria-hidden="true">+</span>
+          <input id="quick-input" type="text" enterkeyhint="done"
+            placeholder="Add a task… e.g. Review report fri 3pm #work !p1" aria-label="Quick add task">
+          <button type="submit" class="btn primary">Add</button>
+        </form>
+        <div id="quick-preview" class="quick-preview" aria-live="polite"></div>
+      </header>
+      <div id="banner"></div>
+      <section id="view" class="view"></section>
+    </main>
+    <nav class="tabbar" id="tabbar"></nav>
+  </div>
+  <div id="scrim" class="scrim" hidden></div>
+  <aside id="sheet" class="sheet" hidden aria-label="Task details"></aside>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="shared.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

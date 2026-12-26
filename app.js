@@ -1,0 +1,983 @@
+/* Tideline — private, offline planner. All data stays on this device (IndexedDB). */
+'use strict';
+const { ymd, parseYmd, addDays, pad, buildIcs } = self.Shared;
+
+/* ---------------------------------------------------------------- storage */
+const DB_NAME = 'tideline', STORE = 'kv';
+let dbPromise;
+function openDb() {
+  dbPromise = dbPromise || new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return dbPromise;
+}
+async function loadState() {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const q = db.transaction(STORE).objectStore(STORE).get('state');
+    q.onsuccess = () => res(q.result);
+    q.onerror = () => rej(q.error);
+  });
+}
+let saveTimer = null;
+async function writeState() {
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(state, 'state');
+    tx.oncomplete = res;
+    tx.onerror = () => rej(tx.error);
+  });
+}
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { saveTimer = null; writeState().catch(storageError); }, 150);
+}
+async function flushSave() {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  await writeState();
+}
+function storageError(e) {
+  console.error(e);
+  toast('Could not save', 'Your device storage may be full. Export a backup in Settings.');
+}
+window.addEventListener('pagehide', () => { if (saveTimer) writeState(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && saveTimer) flushSave();
+});
+
+/* ------------------------------------------------------------------ model */
+const STATUSES = { planned: 'Planned', progress: 'In progress', done: 'Done' };
+const REPEATS = { '': 'Does not repeat', daily: 'Every day', weekdays: 'Every weekday', weekly: 'Every week', monthly: 'Every month' };
+const REMINDS = [['', 'No reminder'], ['0', 'At time of task'], ['5', '5 minutes before'], ['10', '10 minutes before'],
+  ['15', '15 minutes before'], ['30', '30 minutes before'], ['60', '1 hour before'], ['120', '2 hours before'], ['1440', '1 day before']];
+const PRIOS = { 0: 'No priority', 1: 'P1 · High', 2: 'P2 · Medium', 3: 'P3 · Low' };
+
+const DEFAULT_SETTINGS = { theme: 'auto', weekStart: 1, defaultRemind: 15, installHintHidden: false };
+let state = { version: 1, tasks: [], settings: { ...DEFAULT_SETTINGS } };
+const ui = { view: 'today', calMode: 'month', calCursor: new Date(), selDay: ymd(new Date()), tag: null,
+  status: 'open', search: '', openId: null, quickDate: null };
+
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const isYmd = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isHm = (s) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
+const str = (s, max = 10000) => (typeof s === 'string' ? s : s == null ? '' : String(s)).slice(0, max);
+
+/** Coerce any object (e.g. from an imported backup) into a safe, well-formed task. */
+function normTask(t) {
+  t = t && typeof t === 'object' ? t : {};
+  return {
+    id: /^[\w-]{1,64}$/.test(t.id) ? t.id : uid(),
+    title: str(t.title, 500),
+    notes: str(t.notes),
+    status: STATUSES[t.status] ? t.status : 'planned',
+    priority: [0, 1, 2, 3].includes(Number(t.priority)) ? Number(t.priority) : 0,
+    due: isYmd(t.due) ? t.due : null,
+    time: isYmd(t.due) && isHm(t.time) ? t.time : null,
+    remind: t.remind === null || t.remind === undefined || t.remind === '' || isNaN(Number(t.remind)) ? null : Math.max(0, Number(t.remind)),
+    repeat: REPEATS[t.repeat] && t.repeat ? t.repeat : null,
+    tags: Array.isArray(t.tags) ? [...new Set(t.tags.map((x) => str(x, 40).toLowerCase().replace(/[^\w-]/g, '')).filter(Boolean))] : [],
+    subtasks: Array.isArray(t.subtasks) ? t.subtasks.map((s) => ({ id: uid(), title: str(s && s.title, 300), done: !!(s && s.done) })) : [],
+    updates: Array.isArray(t.updates) ? t.updates.filter((u) => u && typeof u === 'object').map((u) => ({
+      id: uid(), at: Number(u.at) || Date.now(), text: str(u.text, 5000), auto: !!u.auto })) : [],
+    created: Number(t.created) || Date.now(),
+    completed: Number(t.completed) || null,
+    remindedKey: typeof t.remindedKey === 'string' ? t.remindedKey : null,
+    snooze: Number(t.snooze) || null,
+  };
+}
+
+const findTask = (id) => state.tasks.find((t) => t.id === id);
+const today = () => ymd(new Date());
+
+function dueAt(t) {
+  if (!t.due) return null;
+  const d = parseYmd(t.due);
+  if (t.time) { const [h, m] = t.time.split(':').map(Number); d.setHours(h, m); } else d.setHours(9, 0);
+  return d;
+}
+const isOverdue = (t) => t.status !== 'done' && !!t.due && t.due < today();
+const isLateToday = (t) => t.status !== 'done' && t.due === today() && t.time && dueAt(t) < new Date();
+
+function logUpdate(t, text, auto = false) {
+  t.updates.unshift({ id: uid(), at: Date.now(), text, auto });
+}
+
+function addTask(p) {
+  const t = normTask({ id: uid(), created: Date.now(), ...p });
+  if (t.time && p.remind === undefined) t.remind = state.settings.defaultRemind;
+  state.tasks.push(t);
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  commit();
+  return t;
+}
+
+function nextDue(t) {
+  const base = parseYmd(t.due);
+  const step = (d) => {
+    if (t.repeat === 'daily') return addDays(d, 1);
+    if (t.repeat === 'weekly') return addDays(d, 7);
+    if (t.repeat === 'weekdays') { let x = addDays(d, 1); while (x.getDay() === 0 || x.getDay() === 6) x = addDays(x, 1); return x; }
+    if (t.repeat === 'monthly') {
+      const day = base.getDate();
+      const x = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+      const last = new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate();
+      x.setDate(Math.min(day, last));
+      return x;
+    }
+    return addDays(d, 1);
+  };
+  let d = step(base);
+  while (ymd(d) < today()) d = step(d);
+  return ymd(d);
+}
+
+function setStatus(t, status) {
+  if (t.status === status) return;
+  const prev = t.status;
+  t.status = status;
+  logUpdate(t, `Status: ${STATUSES[prev]} → ${STATUSES[status]}`, true);
+  if (status === 'done') {
+    t.completed = Date.now();
+    if (t.repeat && t.due) {
+      const next = normTask({ ...t, id: uid(), due: nextDue(t), status: 'planned', completed: null, created: Date.now(),
+        subtasks: t.subtasks.map((s) => ({ ...s, done: false })), updates: [], remindedKey: null, snooze: null });
+      logUpdate(next, `Repeats ${REPEATS[t.repeat].toLowerCase()} — continued from ${fmtDate(t.due)}`, true);
+      state.tasks.push(next);
+      t.repeat = null; // the finished occurrence no longer repeats; the new one carries on
+      toast('Nice work!', `Next one scheduled for ${fmtDate(next.due)}.`);
+    }
+  } else {
+    t.completed = null;
+  }
+  commit();
+}
+
+function moveTask(t, day) {
+  if (t.due === day) return;
+  logUpdate(t, `Rescheduled: ${t.due ? fmtDate(t.due) : 'no date'} → ${fmtDate(day)}`, true);
+  t.due = day; t.remindedKey = null;
+  commit();
+}
+
+function deleteTask(id) {
+  const i = state.tasks.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const [removed] = state.tasks.splice(i, 1);
+  closeSheet();
+  commit();
+  toast('Task deleted', removed.title, [['Undo', () => { state.tasks.splice(i, 0, removed); commit(); }]], 6000);
+}
+
+function commit() { save(); render(); }
+
+/* -------------------------------------------------------------- quick add */
+const DOW = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** Turn "Review report fri 3pm #work !p1" into structured fields. */
+function parseQuick(text, now = new Date()) {
+  const out = { title: '', tags: [], priority: 0, due: null, time: null, repeat: null };
+  let s = ' ' + text + ' ';
+  const take = (re, fn) => { s = s.replace(re, (...m) => { fn(...m); return ' '; }); };
+  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  take(/\s#([\w-]+)(?=\s)/g, (_, g) => out.tags.push(g.toLowerCase()));
+  take(/\s!p?([1-3])(?=\s)/gi, (_, g) => { out.priority = Number(g); });
+
+  take(/\s(every\s+day|daily|every\s+weekday|weekdays|every\s+week|weekly|every\s+month|monthly)(?=\s)/i, (_, g) => {
+    g = g.toLowerCase();
+    out.repeat = /day$|daily/.test(g) && !/weekday/.test(g) ? 'daily' : /weekday/.test(g) ? 'weekdays' : /week/.test(g) ? 'weekly' : 'monthly';
+  });
+
+  // time: 3pm, 3:30 pm, at 9am, 15:00, noon
+  take(/\s(?:at\s+)?(\d{1,2})(?::([0-5]\d))?\s?(am|pm)(?=\s)/i, (_, h, m, ap) => {
+    h = Number(h) % 12 + (ap.toLowerCase() === 'pm' ? 12 : 0);
+    out.time = pad(h) + ':' + (m || '00');
+  });
+  if (!out.time) take(/\s(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)(?=\s)/, (_, h, m) => { out.time = pad(Number(h)) + ':' + m; });
+  if (!out.time) take(/\s(?:at\s+)?(noon|midday)(?=\s)/i, () => { out.time = '12:00'; });
+
+  // dates
+  const setD = (d) => { out.due = ymd(d); };
+  take(/\s(today|tod|tonight)(?=\s)/i, (_, g) => { setD(base); if (/tonight/i.test(g) && !out.time) out.time = '20:00'; });
+  if (!out.due) take(/\s(tomorrow|tmrw?|tmr)(?=\s)/i, () => setD(addDays(base, 1)));
+  if (!out.due) take(/\sin\s+(\d{1,3})\s+(day|days|week|weeks|month|months)(?=\s)/i, (_, n, u) => {
+    n = Number(n);
+    if (/day/i.test(u)) setD(addDays(base, n));
+    else if (/week/i.test(u)) setD(addDays(base, n * 7));
+    else setD(new Date(base.getFullYear(), base.getMonth() + n, base.getDate()));
+  });
+  if (!out.due) take(/\snext\s+week(?=\s)/i, () => {
+    const d = addDays(base, ((8 - base.getDay()) % 7) || 7); setD(d); // next Monday
+  });
+  if (!out.due) take(/\s(next\s+|this\s+|on\s+)?(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|sday|urday)?(?=\s)/i, (_, mod, d) => {
+    const target = DOW.indexOf(d.slice(0, 3).toLowerCase());
+    let diff = (target - base.getDay() + 7) % 7;
+    if (mod && /next/i.test(mod)) diff += diff === 0 ? 7 : 7;
+    setD(addDays(base, diff));
+  });
+  const mIdx = (m) => MONTHS.indexOf(m.slice(0, 3).toLowerCase());
+  const fixYear = (m, d, y) => {
+    let dt = new Date(y || base.getFullYear(), m, d);
+    if (!y && dt < base) dt = new Date(base.getFullYear() + 1, m, d);
+    return dt;
+  };
+  const MON_RE = '(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
+  if (!out.due) take(new RegExp('\\s(?:on\\s+)?' + MON_RE + '\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?(?=\\s)', 'i'),
+    (_, m, d, y) => setD(fixYear(mIdx(m), Number(d), y && Number(y))));
+  if (!out.due) take(new RegExp('\\s(?:on\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+' + MON_RE + '(?:\\s+(\\d{4}))?(?=\\s)', 'i'),
+    (_, d, m, y) => setD(fixYear(mIdx(m), Number(d), y && Number(y))));
+  if (!out.due) take(/\s(?:on\s+)?(\d{4})-(\d{2})-(\d{2})(?=\s)/, (_, y, m, d) => setD(new Date(Number(y), Number(m) - 1, Number(d))));
+  if (!out.due) take(/\s(?:on\s+)?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?=\s)/, (_, m, d, y) => {
+    if (y && y.length === 2) y = '20' + y;
+    setD(fixYear(Number(m) - 1, Number(d), y && Number(y)));
+  });
+
+  if ((out.time || out.repeat) && !out.due) {
+    // a time with no date means today (or tomorrow if that time already passed)
+    let d = base;
+    if (out.time && !out.repeat) {
+      const [h, m] = out.time.split(':').map(Number);
+      const at = new Date(base); at.setHours(h, m);
+      if (at < now) d = addDays(base, 1);
+    }
+    setD(d);
+  }
+  if (out.repeat === 'weekdays' && out.due) {
+    let d = parseYmd(out.due);
+    while (d.getDay() === 0 || d.getDay() === 6) d = addDays(d, 1);
+    out.due = ymd(d);
+  }
+  out.title = s.replace(/\s+/g, ' ').trim();
+  return out;
+}
+
+/* --------------------------------------------------------------- dom util */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  let value;
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'value') value = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (k === 'style') Object.assign(el.style, v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  if (value !== undefined) el.value = value;
+  return el;
+}
+
+/** replaceChildren that accepts nested arrays and skips null/false. */
+function fill(el, ...kids) {
+  el.replaceChildren(...kids.flat(Infinity).filter((c) => c != null && c !== false));
+  return el;
+}
+
+const ICONS = {
+  today: 'M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M3 12h2M19 12h2M5.6 18.4 7 17M17 7l1.4-1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+  upcoming: 'M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 14v3l2 1',
+  calendar: 'M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01',
+  list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  check: 'M20 6 9 17l-5-5',
+  repeat: 'M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3',
+  bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
+  clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2',
+  subtasks: 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11',
+  note: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+  left: 'M15 18l-6-6 6-6', right: 'M9 18l6-6-6-6', x: 'M18 6 6 18M6 6l12 12',
+  trash: 'M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6',
+  download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+  upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
+  copy: 'M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
+  plus: 'M12 5v14M5 12h14',
+};
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'i'); svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', ICONS[name]); svg.append(p);
+  return svg;
+}
+
+/* ------------------------------------------------------------- formatting */
+function fmtDate(s, long = false) {
+  if (!s) return 'No date';
+  const d = parseYmd(s), now = new Date();
+  if (s === today()) return 'Today';
+  if (s === ymd(addDays(now, 1))) return 'Tomorrow';
+  if (s === ymd(addDays(now, -1))) return 'Yesterday';
+  const opts = { weekday: long ? 'long' : 'short', month: 'short', day: 'numeric' };
+  if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+  return d.toLocaleDateString(undefined, opts);
+}
+function fmtTime(hm) {
+  const [hh, mm] = hm.split(':').map(Number);
+  const d = new Date(); d.setHours(hh, mm);
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+function fmtStamp(ms) {
+  const d = new Date(ms);
+  return fmtDate(ymd(d)) + ', ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+
+/* ----------------------------------------------------------------- toasts */
+function toast(title, msg, actions = [], timeout = 4000) {
+  const el = h('div', { class: 'toast', role: 'status' },
+    h('div', { class: 'msg' }, h('b', null, title), msg || null),
+    actions.map(([label, fn]) => h('button', { type: 'button', onclick: () => { fn(); el.remove(); } }, label)),
+    h('button', { type: 'button', 'aria-label': 'Dismiss', onclick: () => el.remove() }, '✕'));
+  document.getElementById('toasts').append(el);
+  if (timeout) setTimeout(() => el.remove(), timeout);
+}
+
+/* -------------------------------------------------------------- rendering */
+const NAV = [['today', 'Today', 'today'], ['upcoming', 'Upcoming', 'upcoming'], ['calendar', 'Calendar', 'calendar'],
+  ['all', 'All tasks', 'list'], ['settings', 'Settings', 'settings']];
+
+function go(view, extra = {}) {
+  Object.assign(ui, { view }, extra);
+  render();
+  window.scrollTo(0, 0);
+}
+
+function counts() {
+  const t = today();
+  const open = state.tasks.filter((x) => x.status !== 'done');
+  return {
+    today: open.filter((x) => x.due && x.due <= t).length,
+    upcoming: open.filter((x) => x.due && x.due > t).length,
+    all: open.length,
+  };
+}
+
+function allTags() {
+  const m = new Map();
+  for (const t of state.tasks) if (t.status !== 'done') for (const g of t.tags) m.set(g, (m.get(g) || 0) + 1);
+  for (const t of state.tasks) for (const g of t.tags) if (!m.has(g)) m.set(g, 0);
+  return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function renderNav() {
+  const c = counts();
+  const btn = (id, label, ic) => h('button', {
+    class: 'nav-btn' + (ui.view === id && !(id === 'all' && ui.tag) ? ' active' : ''), type: 'button',
+    onclick: () => go(id, id === 'all' ? { tag: null } : {}),
+  }, icon(ic), h('span', null, label), c[id] ? h('span', { class: 'count' }, c[id]) : null);
+
+  const side = document.getElementById('sidebar');
+  const tags = allTags();
+  fill(side, 
+    h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg', alt: '' }), 'Tideline'),
+    NAV.slice(0, 4).map((n) => btn(...n)),
+    tags.length ? h('div', { class: 'nav-label' }, 'Tags') : null,
+    tags.map(([g, n]) => h('button', {
+      class: 'nav-btn' + (ui.view === 'all' && ui.tag === g ? ' active' : ''), type: 'button',
+      onclick: () => go('all', { tag: g, status: 'open' }),
+    }, h('span', { class: 'hash' }, '#'), h('span', null, g), n ? h('span', { class: 'count' }, n) : null)),
+    h('div', { class: 'nav-label' }, ' '),
+    btn(...NAV[4]),
+  );
+  fill(document.getElementById('tabbar'), ...NAV.map((n) => btn(...n)));
+}
+
+function taskRow(t, { showDate = true } = {}) {
+  const subsDone = t.subtasks.filter((s) => s.done).length;
+  const last = t.updates.find((u) => !u.auto);
+  const late = isOverdue(t) || isLateToday(t);
+  return h('div', {
+    class: `task p${t.priority}` + (t.status === 'done' ? ' done' : ''), role: 'button', tabindex: '0',
+    onclick: () => openSheet(t.id), onkeydown: (e) => { if (e.key === 'Enter') openSheet(t.id); },
+  },
+  h('button', {
+    class: 'check s-' + t.status, type: 'button',
+    'aria-label': t.status === 'done' ? 'Mark as not done' : 'Mark as done',
+    onclick: (e) => { e.stopPropagation(); setStatus(t, t.status === 'done' ? 'planned' : 'done'); },
+  }, t.status === 'done' ? icon('check') : null),
+  h('div', { class: 'body' },
+    h('div', { class: 'title' }, t.title || 'Untitled task'),
+    h('div', { class: 'meta' },
+      t.status === 'progress' ? h('span', { class: 'chip', style: { color: 'var(--progress)' } }, 'In progress') : null,
+      showDate && t.due ? h('span', { class: late ? 'late' : '' }, fmtDate(t.due)) : null,
+      t.time ? h('span', { class: late ? 'late' : '' }, icon('clock'), fmtTime(t.time)) : null,
+      t.remind != null && t.due && t.status !== 'done' ? h('span', { title: 'Reminder set' }, icon('bell')) : null,
+      t.repeat ? h('span', { title: REPEATS[t.repeat] }, icon('repeat'), REPEATS[t.repeat].replace('Every ', '')) : null,
+      t.subtasks.length ? h('span', null, icon('subtasks'), `${subsDone}/${t.subtasks.length}`) : null,
+      t.updates.some((u) => !u.auto) ? h('span', null, icon('note'), t.updates.filter((u) => !u.auto).length) : null,
+      t.tags.map((g) => h('span', { class: 'chip' }, '#' + g)),
+    ),
+    last ? h('div', { class: 'last-update' }, '↳ ' + last.text) : null,
+  ));
+}
+
+const byWhen = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') ||
+  (a.time || '99').localeCompare(b.time || '99') || (a.priority || 9) - (b.priority || 9) || a.created - b.created;
+
+function section(title, tasks, opts = {}) {
+  if (!tasks.length) return null;
+  return h('div', null,
+    h('div', { class: 'section-title' + (opts.overdue ? ' overdue' : '') }, title, h('span', { class: 'n' }, '· ' + tasks.length)),
+    h('div', { class: 'list' }, tasks.map((t) => taskRow(t, opts))));
+}
+
+function emptyState(title, text, withExamples) {
+  return h('div', { class: 'empty' },
+    h('div', { style: { fontSize: '36px' } }, '🌊'),
+    h('h3', null, title), h('div', null, text),
+    withExamples ? [
+      h('div', { class: 'examples' },
+        h('code', null, 'Call dentist tomorrow 10am'),
+        h('code', null, 'Finish project draft fri #work !p1'),
+        h('code', null, 'Water plants every week #home'),
+        h('code', null, 'Pay rent dec 31 9am')),
+      h('div', null, h('button', { class: 'btn', type: 'button', onclick: addSamples }, 'Add a few sample tasks')),
+    ] : null);
+}
+
+function addSamples() {
+  const t = today(), tm = ymd(addDays(new Date(), 1)), nx = ymd(addDays(new Date(), 4));
+  const a = addTask({ title: 'Plan the week', due: t, time: '09:00', priority: 2, tags: ['personal'], status: 'progress',
+    subtasks: [{ title: 'Review calendar', done: true }, { title: 'Pick top 3 goals' }, { title: 'Block focus time' }] });
+  logUpdate(a, 'Calendar reviewed — two meetings can move to Thursday.');
+  addTask({ title: 'Send project update', due: tm, time: '15:00', priority: 1, tags: ['work'] });
+  addTask({ title: 'Water the plants', due: t, repeat: 'weekly', tags: ['home'] });
+  addTask({ title: 'Book dentist appointment', due: nx, priority: 3, tags: ['health'] });
+  addTask({ title: 'Read a chapter', tags: ['personal'] });
+  commit();
+}
+
+function renderToday(view) {
+  const t = today();
+  const open = state.tasks.filter((x) => x.status !== 'done');
+  const overdue = open.filter((x) => x.due && x.due < t).sort(byWhen);
+  const dueToday = open.filter((x) => x.due === t).sort(byWhen);
+  const progress = open.filter((x) => x.status === 'progress' && x.due !== t && !(x.due && x.due < t)).sort(byWhen);
+  const doneToday = state.tasks.filter((x) => x.status === 'done' && x.completed && ymd(new Date(x.completed)) === t);
+  const total = dueToday.length + overdue.length + doneToday.length;
+  const pct = total ? Math.round((doneToday.length / total) * 100) : 0;
+
+  const weekStart = addDays(new Date(), -((new Date().getDay() - state.settings.weekStart + 7) % 7));
+  const doneWeek = state.tasks.filter((x) => x.completed && ymd(new Date(x.completed)) >= ymd(weekStart)).length;
+
+  view.append(
+    h('div', { class: 'page-head' },
+      h('div', null, h('h1', null, 'Today'),
+        h('div', { class: 'sub' }, new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }),
+          ` · ${plural(doneWeek, 'task')} done this week`)),
+      total ? h('div', { class: 'stat' }, h('div', { class: 'bar' }, h('span', { style: { width: pct + '%' } })),
+        h('span', { class: 'lbl' }, `${doneToday.length} of ${total} done`)) : null),
+  );
+  if (!state.tasks.length) { view.append(emptyState('Nothing planned yet', 'Type a task in the bar above. Dates, times, #tags and !priority are picked up automatically:', true)); return; }
+  const parts = [section('Overdue', overdue, { overdue: true }), section('Today', dueToday, { showDate: false }),
+    section('In progress', progress), section('Completed today', doneToday, { showDate: false })].filter(Boolean);
+  if (!parts.length) view.append(emptyState('All clear for today', 'Enjoy the calm, or plan something from Upcoming.'));
+  view.append(...parts);
+}
+
+function renderUpcoming(view) {
+  const t = today();
+  const open = state.tasks.filter((x) => x.status !== 'done');
+  view.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Upcoming'), h('div', { class: 'sub' }, 'The next two weeks and beyond'))));
+  const groups = new Map();
+  for (let i = 1; i <= 14; i++) groups.set(ymd(addDays(new Date(), i)), []);
+  const later = [], nodate = [];
+  for (const x of open.sort(byWhen)) {
+    if (!x.due) nodate.push(x);
+    else if (groups.has(x.due)) groups.get(x.due).push(x);
+    else if (x.due > t) later.push(x);
+  }
+  let any = false;
+  for (const [d, list] of groups) if (list.length) { any = true; view.append(section(fmtDate(d, true), list, { showDate: false })); }
+  if (later.length) { any = true; view.append(section('Later', later)); }
+  if (nodate.length) { any = true; view.append(section('Someday · no date', nodate)); }
+  if (!any) view.append(emptyState('Nothing upcoming', 'Add a task with a date, like “Team sync next week 10am”.'));
+}
+
+function renderAll(view) {
+  view.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, ui.tag ? '#' + ui.tag : 'All tasks'),
+    h('div', { class: 'sub' }, 'Search and filter everything'))));
+  const statusChip = (id, label) => h('button', { type: 'button', class: 'chip btnchip' + (ui.status === id ? ' on' : ''),
+    onclick: () => { ui.status = id; render(); } }, label);
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Search tasks, notes and updates…', value: ui.search,
+    oninput: (e) => { ui.search = e.target.value; renderList(); } });
+  const tags = allTags();
+  view.append(
+    h('div', { class: 'filters' }, search),
+    h('div', { class: 'filters' }, statusChip('open', 'Open'), statusChip('progress', 'In progress'), statusChip('done', 'Done'), statusChip('any', 'All'),
+      tags.length ? h('span', { style: { width: '8px' } }) : null,
+      tags.map(([g]) => h('button', { type: 'button', class: 'chip btnchip' + (ui.tag === g ? ' on' : ''),
+        onclick: () => { ui.tag = ui.tag === g ? null : g; render(); } }, '#' + g))));
+  const holder = h('div');
+  view.append(holder);
+  function renderList() {
+    const q = ui.search.trim().toLowerCase();
+    const list = state.tasks.filter((t) =>
+      (ui.status === 'any' || (ui.status === 'open' ? t.status !== 'done' : t.status === ui.status)) &&
+      (!ui.tag || t.tags.includes(ui.tag)) &&
+      (!q || [t.title, t.notes, ...t.tags, ...t.subtasks.map((s) => s.title), ...t.updates.map((u) => u.text)].join(' ').toLowerCase().includes(q)),
+    ).sort(ui.status === 'done' ? (a, b) => (b.completed || 0) - (a.completed || 0) : byWhen);
+    fill(holder, list.length ? h('div', { class: 'list' }, list.map((t) => taskRow(t)))
+      : emptyState('No matching tasks', q ? 'Try a different search.' : 'Nothing here yet.'));
+  }
+  renderList();
+}
+
+/* calendar */
+let dragEndedAt = 0;
+function calChip(t) {
+  const chip = h('div', {
+    class: 'cchip s-' + t.status + (isOverdue(t) ? ' late' : ''), title: t.title,
+    onclick: (e) => { e.stopPropagation(); if (Date.now() - dragEndedAt > 350) openSheet(t.id); },
+  }, t.time ? h('span', { class: 't' }, fmtTime(t.time)) : null, t.title || 'Untitled');
+  enableDrag(chip, t);
+  return chip;
+}
+
+function enableDrag(chip, t) {
+  chip.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
+    const sx = e.clientX, sy = e.clientY;
+    let ghost = null, over = null;
+    const move = (ev) => {
+      if (!ghost) {
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 8) return;
+        ghost = chip.cloneNode(true); ghost.classList.add('ghost'); document.body.append(ghost);
+        chip.classList.add('dragging');
+      }
+      ev.preventDefault();
+      ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px';
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const day = el && el.closest('[data-day]');
+      if (day !== over) { if (over) over.classList.remove('drop'); over = day; if (over) over.classList.add('drop'); }
+    };
+    const up = (ev) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (!ghost) return;
+      ghost.remove(); chip.classList.remove('dragging'); dragEndedAt = Date.now();
+      if (over) over.classList.remove('drop');
+      if (over && ev.type === 'pointerup') { ui.selDay = over.dataset.day; moveTask(t, over.dataset.day); }
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
+}
+
+function renderCalendar(view) {
+  view.classList.add('wide');
+  const cur = ui.calCursor;
+  const ws = state.settings.weekStart;
+  const isWeek = ui.calMode === 'week';
+  let start, days;
+  if (isWeek) {
+    start = addDays(cur, -((cur.getDay() - ws + 7) % 7)); days = 7;
+  } else {
+    const first = new Date(cur.getFullYear(), cur.getMonth(), 1);
+    start = addDays(first, -((first.getDay() - ws + 7) % 7)); days = 42;
+  }
+  const title = isWeek
+    ? `${start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${addDays(start, 6).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+    : cur.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const shift = (n) => {
+    ui.calCursor = isWeek ? addDays(cur, 7 * n) : new Date(cur.getFullYear(), cur.getMonth() + n, 1);
+    render();
+  };
+  view.append(h('div', { class: 'cal-toolbar' },
+    h('h1', null, title),
+    h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous', onclick: () => shift(-1) }, icon('left')),
+    h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Next', onclick: () => shift(1) }, icon('right')),
+    h('button', { class: 'btn small', type: 'button', onclick: () => { ui.calCursor = new Date(); ui.selDay = today(); render(); } }, 'Today'),
+    h('span', { class: 'spacer' }),
+    h('div', { class: 'seg' },
+      h('button', { type: 'button', class: !isWeek ? 'on' : '', onclick: () => { ui.calMode = 'month'; render(); } }, 'Month'),
+      h('button', { type: 'button', class: isWeek ? 'on' : '', onclick: () => { ui.calMode = 'week'; ui.calCursor = parseYmd(ui.selDay); render(); } }, 'Week'))));
+
+  const byDay = new Map();
+  for (const t of state.tasks) if (t.due) { if (!byDay.has(t.due)) byDay.set(t.due, []); byDay.get(t.due).push(t); }
+  for (const l of byDay.values()) l.sort((a, b) => (a.status === 'done') - (b.status === 'done') || byWhen(a, b));
+
+  const grid = h('div', { class: 'cal' + (isWeek ? ' week' : '') });
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(start, i);
+    grid.append(h('div', { class: 'dow' }, d.toLocaleDateString(undefined, { weekday: 'short' })));
+  }
+  const t0 = today();
+  const max = isWeek ? 99 : 3;
+  for (let i = 0; i < days; i++) {
+    const d = addDays(start, i), key = ymd(d);
+    const list = byDay.get(key) || [];
+    const cell = h('div', {
+      class: 'day' + (!isWeek && d.getMonth() !== cur.getMonth() ? ' other' : '') + (key === t0 ? ' today' : '') + (key === ui.selDay ? ' sel' : ''),
+      dataset: { day: key }, role: 'button', 'aria-label': fmtDate(key, true) + ', ' + plural(list.length, 'task'),
+      onclick: () => { ui.selDay = key; render(); },
+    },
+    h('div', { class: 'wk-head' }, h('span', { class: 'num' }, d.getDate())),
+    list.slice(0, max).map(calChip),
+    list.length > max ? h('div', { class: 'more' }, `+${list.length - max} more`) : null);
+    grid.append(cell);
+  }
+  view.append(grid, h('div', { class: 'cal-hint' }, 'Tip: drag a task onto another day to reschedule it. Tap a day to see or add its tasks.'));
+
+  const sel = (byDay.get(ui.selDay) || []);
+  view.append(h('div', { class: 'day-panel' },
+    h('div', { class: 'section-title' }, fmtDate(ui.selDay, true), h('span', { class: 'n' }, '· ' + sel.length),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn small', type: 'button', onclick: () => { ui.quickDate = ui.selDay; renderQuickPreview(); focusQuick(); } },
+        icon('plus'), 'Add on this day')),
+    sel.length ? h('div', { class: 'list', style: { maxWidth: '900px' } }, sel.map((t) => taskRow(t, { showDate: false })))
+      : h('div', { class: 'cal-hint' }, 'No tasks on this day.')));
+}
+
+/* settings */
+function renderSettings(view) {
+  const s = state.settings;
+  const set = (k, v) => { s[k] = v; applyTheme(); commit(); };
+  const persisted = h('span', null, '…');
+  if (navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then((p) => {
+    persisted.textContent = p ? 'Protected — the device will keep your data.' : 'Standard — install the app to the Home Screen and export backups regularly.';
+  }); else persisted.textContent = 'Unknown';
+  const importInput = h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: importBackup });
+
+  view.append(
+    h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Settings'), h('div', { class: 'sub' }, 'Everything stays on this device'))),
+    h('div', { class: 'card' }, h('h2', null, 'Appearance'), h('p', null, 'Calm teal on warm paper, or a dark mode for evenings.'),
+      h('div', { class: 'row' },
+        h('label', { class: 'field' }, h('span', null, 'Theme'),
+          h('select', { value: s.theme, onchange: (e) => set('theme', e.target.value) },
+            h('option', { value: 'auto' }, 'Match device'), h('option', { value: 'light' }, 'Light'), h('option', { value: 'dark' }, 'Dark'))),
+        h('label', { class: 'field' }, h('span', null, 'Week starts on'),
+          h('select', { value: String(s.weekStart), onchange: (e) => set('weekStart', Number(e.target.value)) },
+            h('option', { value: '1' }, 'Monday'), h('option', { value: '0' }, 'Sunday'))),
+        h('label', { class: 'field' }, h('span', null, 'Default reminder for timed tasks'),
+          h('select', { value: s.defaultRemind == null ? '' : String(s.defaultRemind), onchange: (e) => set('defaultRemind', e.target.value === '' ? null : Number(e.target.value)) },
+            REMINDS.map(([v, l]) => h('option', { value: v }, l)))))),
+    h('div', { class: 'card' }, h('h2', null, 'Reminders'),
+      h('p', null, 'While Tideline is open, reminders pop up here. To be reminded when the app is closed, add tasks to Apple Calendar — it alerts you at the reminder time, even offline.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', type: 'button', onclick: () => openIcs('upcoming') }, icon('calendar'), 'Add all upcoming tasks to Calendar'),
+        'Notification' in window && Notification.permission !== 'granted'
+          ? h('button', { class: 'btn', type: 'button', onclick: async () => { await Notification.requestPermission(); render(); } }, icon('bell'), 'Allow notifications')
+          : null)),
+    h('div', { class: 'card' }, h('h2', null, 'Backup'),
+      h('p', null, 'Your tasks live only on this iPad. Save a backup file to Files or iCloud Drive now and then — it is the only copy outside this app.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: exportBackup }, icon('download'), 'Export backup'),
+        h('button', { class: 'btn', type: 'button', onclick: () => importInput.click() }, icon('upload'), 'Restore from backup'), importInput),
+      h('p', { style: { marginTop: '12px', marginBottom: 0 } }, 'Storage: ', persisted)),
+    h('div', { class: 'card' }, h('h2', null, 'Privacy'),
+      h('p', null, 'No account, no server database, no analytics, no third-party code. Nothing you type ever leaves this device unless you export it yourself.'),
+      h('button', { class: 'btn danger', type: 'button', onclick: eraseAll }, icon('trash'), 'Erase all data on this device')),
+  );
+}
+
+function render() {
+  renderNav();
+  const view = document.getElementById('view');
+  view.className = 'view';
+  fill(view, );
+  ({ today: renderToday, upcoming: renderUpcoming, calendar: renderCalendar, all: renderAll, settings: renderSettings }[ui.view])(view);
+  renderBanner();
+  if (ui.openId && !findTask(ui.openId)) closeSheet();
+}
+
+function renderBanner() {
+  const b = document.getElementById('banner');
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  if (standalone || state.settings.installHintHidden) { fill(b, ); return; }
+  fill(b, h('div', { class: 'banner' },
+    h('span', null, h('b', null, 'Install Tideline: '), 'tap the Share button in Safari, then “Add to Home Screen”. It then opens like an app and works offline.'),
+    h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Hide', onclick: () => { state.settings.installHintHidden = true; commit(); } }, icon('x'))));
+}
+
+/* ------------------------------------------------------------- task sheet */
+function openSheet(id) {
+  ui.openId = id;
+  const t = findTask(id);
+  if (!t) return;
+  const sheet = document.getElementById('sheet');
+  const scrim = document.getElementById('scrim');
+  sheet.hidden = false; scrim.hidden = false;
+  const touch = () => { save(); render(); };
+
+  const seg = h('div', { class: 'seg' }, Object.entries(STATUSES).map(([k, l]) =>
+    h('button', { type: 'button', class: t.status === k ? 'on' : '', onclick: () => { setStatus(t, k); openSheet(id); } }, l)));
+
+  const title = h('input', { class: 'title-input', value: t.title, placeholder: 'Task title', 'aria-label': 'Title',
+    oninput: (e) => { t.title = e.target.value.slice(0, 500); touch(); } });
+  const notes = h('textarea', { class: 'notes', value: t.notes, placeholder: 'Notes…', 'aria-label': 'Notes', rows: '3',
+    oninput: (e) => { t.notes = e.target.value; autosize(e.target); touch(); } });
+
+  const dateIn = h('input', { class: 'input', type: 'date', value: t.due || '',
+    onchange: (e) => { const v = e.target.value || null; if (v !== t.due) { if (v) moveTask(t, v); else { t.due = null; t.time = null; touch(); } openSheet(id); } } });
+  const timeIn = h('input', { class: 'input', type: 'time', value: t.time || '', disabled: !t.due,
+    onchange: (e) => { const had = t.time; t.time = e.target.value || null; if (!had && t.time && t.remind == null) t.remind = state.settings.defaultRemind; t.remindedKey = null; touch(); openSheet(id); } });
+  const remindSel = h('select', { value: t.remind == null ? '' : String(t.remind), disabled: !t.due,
+    onchange: (e) => { t.remind = e.target.value === '' ? null : Number(e.target.value); t.remindedKey = null; touch(); } },
+  (t.time ? REMINDS : [['', 'No reminder'], ['0', 'On the day (9 AM)'], ['1440', '1 day before (9 AM)']]).map(([v, l]) => h('option', { value: v }, l)));
+  if (!t.time && t.remind != null) remindSel.value = t.remind >= 1440 ? '1440' : '0';
+  const repeatSel = h('select', { value: t.repeat || '', disabled: !t.due,
+    onchange: (e) => { t.repeat = e.target.value || null; touch(); } }, Object.entries(REPEATS).map(([v, l]) => h('option', { value: v }, l)));
+  const prioSel = h('select', { value: String(t.priority), onchange: (e) => { t.priority = Number(e.target.value); touch(); } },
+    Object.entries(PRIOS).map(([v, l]) => h('option', { value: v }, l)));
+  const tagsIn = h('input', { class: 'input', value: t.tags.join(', '), placeholder: 'work, home',
+    onchange: (e) => { t.tags = normTask({ tags: e.target.value.split(/[,\s]+/).map((x) => x.replace(/^#/, '')) }).tags; e.target.value = t.tags.join(', '); touch(); } });
+
+  // subtasks
+  const subWrap = h('div');
+  const renderSubs = () => {
+    const done = t.subtasks.filter((s) => s.done).length;
+    const pct = t.subtasks.length ? (done / t.subtasks.length) * 100 : 0;
+    const addIn = h('input', { class: 'input', placeholder: 'Add a step and press Enter', enterkeyhint: 'done', style: { flex: '1' },
+      onkeydown: (e) => { if (e.key === 'Enter' && e.target.value.trim()) { e.preventDefault(); t.subtasks.push({ id: uid(), title: e.target.value.trim().slice(0, 300), done: false }); touch(); renderSubs(); const ins = subWrap.querySelectorAll('.sub-item:last-child .input'); if (ins.length) ins[ins.length - 1].focus(); } } });
+    fill(subWrap, 
+      h('h3', null, `Steps ${t.subtasks.length ? done + '/' + t.subtasks.length : ''}`, t.subtasks.length ? h('div', { class: 'bar' }, h('span', { style: { width: pct + '%' } })) : null),
+      t.subtasks.map((s) => h('div', { class: 'sub-item' + (s.done ? ' done' : '') },
+        h('input', { type: 'checkbox', checked: s.done, 'aria-label': 'Done', onchange: (e) => { s.done = e.target.checked; touch(); renderSubs(); } }),
+        h('input', { class: 'input', value: s.title, 'aria-label': 'Step', oninput: (e) => { s.title = e.target.value.slice(0, 300); touch(); } }),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Remove step', onclick: () => { t.subtasks = t.subtasks.filter((x) => x !== s); touch(); renderSubs(); } }, icon('x')))),
+      h('div', { class: 'sub-item' }, h('span', { style: { width: '20px', textAlign: 'center', color: 'var(--muted)' } }, '+'), addIn));
+  };
+  renderSubs();
+
+  // updates log
+  const updWrap = h('div');
+  const renderUpdates = () => {
+    const ta = h('textarea', { placeholder: 'What changed? Progress, blockers, decisions…', rows: '2', 'aria-label': 'New update' });
+    const post = () => {
+      const v = ta.value.trim(); if (!v) return;
+      logUpdate(t, v.slice(0, 5000));
+      if (t.status === 'planned') setStatus(t, 'progress'); else touch();
+      renderUpdates();
+      seg.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', Object.keys(STATUSES)[i] === t.status));
+    };
+    fill(updWrap, 
+      h('h3', null, 'Progress updates'),
+      h('div', { class: 'update-form' }, ta, h('div', null, h('button', { class: 'btn primary small', type: 'button', onclick: post }, 'Post update'))),
+      t.updates.length ? h('ul', { class: 'timeline' }, t.updates.map((u) => h('li', { class: u.auto ? 'auto' : '' },
+        h('div', { class: 'when' }, fmtStamp(u.at),
+          h('button', { type: 'button', 'aria-label': 'Delete update', onclick: () => { t.updates = t.updates.filter((x) => x !== u); touch(); renderUpdates(); } }, '✕')),
+        h('div', { class: 'txt' }, u.text)))) : null);
+  };
+  renderUpdates();
+
+  fill(sheet, 
+    h('div', { class: 'sheet-head' }, seg, h('span', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Delete task', onclick: () => deleteTask(id) }, icon('trash')),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, icon('x'))),
+    title, notes,
+    h('div', { class: 'grid' },
+      h('label', { class: 'field' }, h('span', null, 'Date'), dateIn),
+      h('label', { class: 'field' }, h('span', null, 'Time'), timeIn),
+      h('label', { class: 'field' }, h('span', null, 'Reminder'), remindSel),
+      h('label', { class: 'field' }, h('span', null, 'Repeat'), repeatSel),
+      h('label', { class: 'field' }, h('span', null, 'Priority'), prioSel),
+      h('label', { class: 'field' }, h('span', null, 'Tags'), tagsIn)),
+    subWrap, updWrap,
+    h('div', { class: 'actions' },
+      t.due ? h('button', { class: 'btn', type: 'button', onclick: () => openIcs(t.id) }, icon('calendar'), 'Add to Apple Calendar') : null,
+      h('button', { class: 'btn', type: 'button', onclick: () => {
+        const c = addTask({ ...t, id: uid(), title: t.title + ' (copy)', status: 'planned', completed: null, updates: [], created: Date.now(), remindedKey: null });
+        openSheet(c.id);
+      } }, icon('copy'), 'Duplicate')),
+    h('div', { class: 'created' }, 'Created ' + fmtStamp(t.created) + (t.completed ? ' · Completed ' + fmtStamp(t.completed) : '')),
+  );
+  requestAnimationFrame(() => autosize(notes));
+  if (!t.title) title.focus();
+}
+function closeSheet() {
+  ui.openId = null;
+  document.getElementById('sheet').hidden = true;
+  document.getElementById('scrim').hidden = true;
+}
+function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 400) + 'px'; }
+
+/* ------------------------------------------------------- calendar export */
+async function openIcs(which) {
+  const tasks = which === 'upcoming'
+    ? state.tasks.filter((t) => t.due && t.due >= today() && t.status !== 'done')
+    : state.tasks.filter((t) => t.id === which);
+  if (!tasks.length) { toast('Nothing to add', 'There are no upcoming tasks with dates.'); return; }
+  try { await flushSave(); } catch (e) { storageError(e); }
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+    // Served by the service worker as a real .ics file, so iPadOS shows its "Add to Calendar" sheet.
+    location.href = 'cal/' + which + '.ics';
+  } else {
+    downloadFile(new Blob([buildIcs(tasks)], { type: 'text/calendar' }), 'tideline.ics');
+  }
+}
+
+function downloadFile(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/* ---------------------------------------------------------------- backup */
+async function exportBackup() {
+  const data = JSON.stringify({ app: 'tideline', exported: new Date().toISOString(), ...state }, null, 2);
+  const name = `tideline-backup-${today()}.json`;
+  const file = new File([data], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  downloadFile(file, name);
+}
+
+async function importBackup(e) {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (f.size > 20 * 1024 * 1024) { toast('File too large', 'That does not look like a Tideline backup.'); return; }
+  try {
+    const data = JSON.parse(await f.text());
+    if (!data || !Array.isArray(data.tasks)) throw new Error('bad');
+    const tasks = data.tasks.slice(0, 20000).map(normTask);
+    if (!confirm(`Replace the ${plural(state.tasks.length, 'task')} on this device with ${plural(tasks.length, 'task')} from the backup?`)) return;
+    state.tasks = tasks;
+    if (data.settings && typeof data.settings === 'object') {
+      const s = data.settings;
+      state.settings = {
+        ...DEFAULT_SETTINGS,
+        theme: ['auto', 'light', 'dark'].includes(s.theme) ? s.theme : 'auto',
+        weekStart: s.weekStart === 0 ? 0 : 1,
+        defaultRemind: s.defaultRemind == null || isNaN(Number(s.defaultRemind)) ? null : Number(s.defaultRemind),
+        installHintHidden: !!s.installHintHidden,
+      };
+    }
+    applyTheme(); commit();
+    toast('Backup restored', plural(tasks.length, 'task') + ' loaded.');
+  } catch {
+    toast('Could not restore', 'That file is not a valid Tideline backup.');
+  }
+}
+
+function eraseAll() {
+  if (!confirm('Erase every task on this device? This cannot be undone. Export a backup first if unsure.')) return;
+  if (!confirm('Really erase everything?')) return;
+  state.tasks = [];
+  commit();
+  toast('All data erased');
+}
+
+/* ------------------------------------------------------------- reminders */
+async function notify(t) {
+  const when = t.time ? fmtTime(t.time) : fmtDate(t.due);
+  toast('⏰ ' + (t.title || 'Reminder'), `Due ${fmtDate(t.due).toLowerCase()}${t.time ? ' at ' + when : ''}`, [
+    ['Open', () => openSheet(t.id)],
+    ['Snooze 10m', () => { t.snooze = Date.now() + 10 * 60000; save(); }],
+    ['Done', () => setStatus(t, 'done')],
+  ], 0);
+  if ('Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker) {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      await reg.showNotification(t.title || 'Reminder', { body: `Due ${fmtDate(t.due).toLowerCase()}${t.time ? ' at ' + when : ''}`, tag: t.id, icon: 'icons/icon-192.png' });
+    } catch { /* in-app toast already shown */ }
+  }
+}
+
+function checkReminders() {
+  const now = Date.now();
+  let changed = false;
+  for (const t of state.tasks) {
+    if (t.status === 'done' || !t.due) continue;
+    if (t.snooze && now >= t.snooze) { t.snooze = null; changed = true; notify(t); continue; }
+    if (t.remind == null) continue;
+    let at = dueAt(t).getTime(); // all-day tasks: 9 AM on the day
+    if (t.time) at -= t.remind * 60000;
+    else if (t.remind >= 1440) at -= Math.floor(t.remind / 1440) * 86400000; // 9 AM, N days before
+    const key = `${t.due}|${t.time || ''}|${t.remind}`;
+    if (now >= at && t.remindedKey !== key) {
+      t.remindedKey = key; changed = true;
+      if (now - at < 12 * 3600000) notify(t); // don't spam about long-past reminders
+    }
+  }
+  if (changed) save();
+}
+
+/* --------------------------------------------------------------- quickbar */
+function focusQuick() { const i = document.getElementById('quick-input'); i.focus(); i.scrollIntoView({ block: 'nearest' }); }
+
+function renderQuickPreview() {
+  const val = document.getElementById('quick-input').value;
+  const p = parseQuick(val);
+  const box = document.getElementById('quick-preview');
+  const due = p.due || ui.quickDate;
+  const chips = [];
+  if (due) chips.push(h('span', { class: 'chip accent' }, icon('calendar'), fmtDate(due),
+    !p.due && ui.quickDate ? h('button', { class: 'x', type: 'button', 'aria-label': 'Clear date', onclick: () => { ui.quickDate = null; renderQuickPreview(); } }, '×') : null));
+  if (p.time) chips.push(h('span', { class: 'chip accent' }, icon('clock'), fmtTime(p.time)));
+  if (p.repeat) chips.push(h('span', { class: 'chip accent' }, icon('repeat'), REPEATS[p.repeat]));
+  if (p.priority) chips.push(h('span', { class: 'chip accent' }, PRIOS[p.priority]));
+  p.tags.forEach((g) => chips.push(h('span', { class: 'chip accent' }, '#' + g)));
+  fill(box, ...(val.trim() || ui.quickDate ? chips : []));
+}
+
+function setupQuick() {
+  const form = document.getElementById('quick');
+  const input = document.getElementById('quick-input');
+  input.addEventListener('input', renderQuickPreview);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const p = parseQuick(input.value);
+    if (!p.title) { input.focus(); return; }
+    if (!p.due && ui.quickDate) p.due = ui.quickDate;
+    const t = addTask({ title: p.title, due: p.due, time: p.time, priority: p.priority, tags: p.tags, repeat: p.repeat });
+    input.value = ''; ui.quickDate = null; renderQuickPreview();
+    toast('Task added', `${t.title}${t.due ? ' · ' + fmtDate(t.due) : ''}${t.time ? ' ' + fmtTime(t.time) : ''}`, [['Open', () => openSheet(t.id)]]);
+  });
+}
+
+/* ------------------------------------------------------------------ theme */
+function applyTheme() {
+  const th = state.settings.theme;
+  if (th === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', th);
+  const dark = th === 'dark' || (th === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name=theme-color]').setAttribute('content', dark ? '#16181D' : '#FAF8F5');
+}
+
+/* ------------------------------------------------------------------- boot */
+async function boot() {
+  try {
+    const saved = await loadState();
+    if (saved && Array.isArray(saved.tasks)) {
+      state = { version: 1, tasks: saved.tasks.map(normTask), settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) } };
+    }
+  } catch (e) {
+    console.error(e);
+    toast('Storage unavailable', 'Private Browsing can block storage. Tasks may not be saved.', [], 0);
+  }
+  applyTheme();
+  setupQuick();
+  render();
+  checkReminders();
+  setInterval(checkReminders, 20000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkReminders(); render(); } });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+  document.getElementById('scrim').addEventListener('click', closeSheet);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && ui.openId) { closeSheet(); return; }
+    const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (!typing && !e.metaKey && !e.ctrlKey && (e.key === 'n' || e.key === '/')) { e.preventDefault(); focusQuick(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); focusQuick(); }
+  });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
+}
+
+// Exposed for tests only.
+self.__tideline = { parseQuick, nextDue: (t) => nextDue(t) };
+boot();
