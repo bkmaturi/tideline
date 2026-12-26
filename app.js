@@ -665,14 +665,14 @@ function renderSettings(view) {
           h('select', { value: s.defaultRemind == null ? '' : String(s.defaultRemind), onchange: (e) => set('defaultRemind', e.target.value === '' ? null : Number(e.target.value)) },
             REMINDS.map(([v, l]) => h('option', { value: v }, l)))))),
     h('div', { class: 'card' }, h('h2', null, 'Reminders'),
-      h('p', null, 'While Tideline is open, reminders pop up here. To be reminded when the app is closed, add tasks to Apple Calendar — it alerts you at the reminder time, even offline.'),
+      h('p', null, 'While Tideline is open, reminders pop up here. To be reminded when the app is closed, add tasks to your calendar app (Apple, Google or Outlook) — it alerts you at the reminder time, even offline.'),
       h('div', { class: 'row' },
         h('button', { class: 'btn primary', type: 'button', onclick: () => openIcs('upcoming') }, icon('calendar'), 'Add all upcoming tasks to Calendar'),
         'Notification' in window && Notification.permission !== 'granted'
           ? h('button', { class: 'btn', type: 'button', onclick: async () => { await Notification.requestPermission(); render(); } }, icon('bell'), 'Allow notifications')
           : null)),
     h('div', { class: 'card' }, h('h2', null, 'Backup'),
-      h('p', null, 'Your tasks live only on this iPad. Save a backup file to Files or iCloud Drive now and then — it is the only copy outside this app.'),
+      h('p', null, 'Your tasks live only on this device. Save a backup file now and then (for example to Files, iCloud Drive or Google Drive) — it is the only copy outside this app.'),
       h('div', { class: 'row' },
         h('button', { class: 'btn', type: 'button', onclick: exportBackup }, icon('download'), 'Export backup'),
         h('button', { class: 'btn', type: 'button', onclick: () => importInput.click() }, icon('upload'), 'Restore from backup'), importInput),
@@ -693,12 +693,21 @@ function render() {
   if (ui.openId && !findTask(ui.openId)) closeSheet();
 }
 
+function installHint() {
+  const ua = navigator.userAgent;
+  const apple = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (apple) return 'tap the Share button in Safari, then “Add to Home Screen”.';
+  if (/Android/.test(ua)) return 'open the browser menu (⋮), then “Install app” or “Add to Home screen”.';
+  if (/Safari/.test(ua) && !/Chrome|Chromium|Edg/.test(ua)) return 'in Safari, choose File → “Add to Dock”.';
+  return 'click the install icon in the address bar, or open the browser menu and choose “Install”.';
+}
+
 function renderBanner() {
   const b = document.getElementById('banner');
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   if (standalone || state.settings.installHintHidden) { fill(b, ); return; }
   fill(b, h('div', { class: 'banner' },
-    h('span', null, h('b', null, 'Install Tideline: '), 'tap the Share button in Safari, then “Add to Home Screen”. It then opens like an app and works offline.'),
+    h('span', null, h('b', null, 'Install Tideline: '), installHint(), ' It then opens like an app and works offline.'),
     h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Hide', onclick: () => { state.settings.installHintHidden = true; commit(); } }, icon('x'))));
 }
 
@@ -787,7 +796,7 @@ function openSheet(id) {
       h('label', { class: 'field' }, h('span', null, 'Tags'), tagsIn)),
     subWrap, updWrap,
     h('div', { class: 'actions' },
-      t.due ? h('button', { class: 'btn', type: 'button', onclick: () => openIcs(t.id) }, icon('calendar'), 'Add to Apple Calendar') : null,
+      t.due ? h('button', { class: 'btn', type: 'button', onclick: () => openIcs(t.id) }, icon('calendar'), 'Add to Calendar') : null,
       h('button', { class: 'btn', type: 'button', onclick: () => {
         const c = addTask({ ...t, id: uid(), title: t.title + ' (copy)', status: 'planned', completed: null, updates: [], created: Date.now(), remindedKey: null });
         openSheet(c.id);
@@ -812,7 +821,7 @@ async function openIcs(which) {
   if (!tasks.length) { toast('Nothing to add', 'There are no upcoming tasks with dates.'); return; }
   try { await flushSave(); } catch (e) { storageError(e); }
   if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-    // Served by the service worker as a real .ics file, so iPadOS shows its "Add to Calendar" sheet.
+    // Served by the service worker as a real .ics file, so the device offers to add it to its calendar app.
     location.href = 'cal/' + which + '.ics';
   } else {
     downloadFile(new Blob([buildIcs(tasks)], { type: 'text/calendar' }), 'tideline.ics');

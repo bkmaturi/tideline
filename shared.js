@@ -40,7 +40,7 @@
     monthly: 'FREQ=MONTHLY',
   };
 
-  /** Build an iCalendar (.ics) file for Apple Calendar from a list of tasks. */
+  /** Build an iCalendar (.ics) file for calendar apps (Apple, Google, Outlook) from a list of tasks. */
   function buildIcs(tasks) {
     const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Tideline//Planner//EN',
       'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];

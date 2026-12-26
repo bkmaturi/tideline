@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://bkmaturi.github.io/tideline/"><b>Open Tideline →</b></a>
-  &nbsp;·&nbsp; <a href="#install-on-ipad">Install on iPad</a>
+  &nbsp;·&nbsp; <a href="#install-it-anywhere">Install</a>
   &nbsp;·&nbsp; <a href="#highlights">Highlights</a>
   &nbsp;·&nbsp; <a href="#privacy">Privacy</a>
 </p>
@@ -43,10 +43,10 @@ Post updates like *"Draft done, waiting on feedback"*. Status changes and resche
 Month and week views. Drag a task onto another day to reschedule it, or tap a day to plan it.
 
 **⏰ Reminders that actually reach you**
-Alerts pop up in the app while it's open. One tap sends a task to **Apple Calendar**, so iPadOS reminds you even when Tideline is closed.
+Alerts pop up in the app while it's open. One tap sends a task to your **calendar app** (Apple, Google or Outlook), so your device reminds you even when Tideline is closed.
 
-**✈️ Works offline, installs like an app**
-Add it to your Home Screen and it opens full-screen with its own icon. No internet needed after the first visit.
+**✈️ Works offline, installs like an app, anywhere**
+iPad, iPhone, Android, Mac, Windows or Linux: install it from the browser and it opens in its own window with its own icon. No internet needed after the first visit, and no app store.
 
 **🪶 Tiny and dependency-free**
 Plain HTML, CSS and JavaScript: no frameworks, no build step and nothing to update. The whole app is under 100 KB.
@@ -60,21 +60,26 @@ Plain HTML, CSS and JavaScript: no frameworks, no build step and nothing to upda
   </tr>
   <tr>
     <td width="50%"><img src="docs/task.png" alt="Task details with steps and updates"><br><sub><b>Task details</b>: steps, reminders, repeats and the progress timeline</sub></td>
-    <td width="50%"><img src="docs/dark.png" alt="Dark mode, iPad portrait"><br><sub><b>Dark mode</b>: iPad portrait</sub></td>
+    <td width="50%"><img src="docs/dark.png" alt="Dark mode on a tablet in portrait"><br><sub><b>Dark mode</b>: tablet portrait layout</sub></td>
   </tr>
 </table>
 
 <sub>Screenshots use the app's built-in sample tasks.</sub>
 
-## Install on iPad
+## Install it anywhere
 
-1. Open **[bkmaturi.github.io/tideline](https://bkmaturi.github.io/tideline/)** in **Safari**.
-2. Tap **Share** → **Add to Home Screen** → **Add**.
-3. Open Tideline from its new icon. That's it: it works offline from now on.
+Open **[bkmaturi.github.io/tideline](https://bkmaturi.github.io/tideline/)**, then:
 
-> 💡 Always open Tideline from the Home Screen icon. The installed app keeps its own storage, separate from Safari tabs.
+| Device | How to install |
+|---|---|
+| **iPad / iPhone** | In **Safari**: **Share** → **Add to Home Screen** |
+| **Android** | In **Chrome**: menu **⋮** → **Install app** (or **Add to Home screen**) |
+| **Mac** | In **Safari**: **File** → **Add to Dock** · in **Chrome / Edge**: the install icon in the address bar |
+| **Windows / Linux** | In **Chrome / Edge**: the install icon in the address bar, or menu → **Install Tideline** |
 
-It also works in any modern browser on Mac, Windows, Linux and Android.
+That's it. It works offline from now on.
+
+> 💡 Each device keeps its own private copy of your tasks, and they don't sync, by design. To move tasks between devices, use **Settings → Export backup** on one and **Restore from backup** on the other.
 
 ## Quick-add cheat sheet
 
@@ -94,10 +99,10 @@ It also works in any modern browser on Mac, Windows, Linux and Android.
 
 | | |
 |---|---|
-| Where is my data? | Only in this app's storage on your device (IndexedDB) |
+| Where is my data? | Only in the app's storage on the device you're using (IndexedDB) |
 | Can visitors to the link see my tasks? | No. Everyone gets their own empty, local copy |
 | Does anything get sent online? | No. A strict Content-Security-Policy blocks all outside connections |
-| How do I back up? | **Settings → Export backup**, then save the file to Files or iCloud Drive |
+| How do I back up? | **Settings → Export backup**, then keep the file somewhere safe (Files, iCloud Drive, Google Drive…) |
 
 Restored backups are validated and cleaned before use, and all text is shown as plain text, never run as code.
 
@@ -107,19 +112,18 @@ Restored backups are validated and cleaned before use, and all text is shown as 
 index.html            app shell
 styles.css            theme: calm teal on warm paper, plus dark mode
 app.js                tasks, quick-add parser, views, calendar, reminders
-shared.js             date helpers + Apple Calendar (.ics) builder
-sw.js                 service worker: offline cache + .ics files
+shared.js             date helpers + calendar file (.ics) builder
+sw.js                 service worker: offline cache + calendar (.ics) files
 manifest.webmanifest  Home Screen name and icon
 ```
 
 Run it locally: `python3 -m http.server 8000`, then open http://localhost:8000.
 
-## Roadmap
+## Still simmering
 
-- [ ] Weekly review: what got done, what slipped, what's next
-- [ ] Focus timer on a task
-- [ ] Task templates for recurring checklists
-- [ ] Import from Apple Calendar (`.ics`)
+Like a good soup, Tideline is never quite *finished*. It gets tasted, adjusted and seasoned whenever there's time and a new idea.
+
+The tide goes out and comes back in. So will the updates. 🌊
 
 ---
 
