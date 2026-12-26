@@ -21,10 +21,12 @@
     <aside class="sidebar" id="sidebar"></aside>
     <main class="main">
       <header class="topbar">
+        <button id="sidebar-open" class="icon-btn sidebar-open" type="button" aria-label="Show sidebar" title="Show sidebar ( [ )"></button>
         <form id="quick" class="quick" autocomplete="off">
           <span class="quick-plus" aria-hidden="true">+</span>
           <input id="quick-input" type="text" enterkeyhint="done"
             placeholder="Add a task… e.g. Review report fri 3pm #work !p1" aria-label="Quick add task">
+          <button id="mic" class="icon-btn mic" type="button" aria-label="Add a task by voice" title="Speak a task"></button>
           <button type="submit" class="btn primary">Add</button>
         </form>
         <div id="quick-preview" class="quick-preview" aria-live="polite"></div>

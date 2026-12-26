@@ -36,11 +36,14 @@ Your tasks never leave your device. There's no account, no server database, no a
 **✍️ Type like you talk**
 `Review report fri 3pm #work !p1` becomes a task due Friday at 3 PM, tagged *work*, high priority. Tideline also understands `tomorrow`, `next mon`, `in 3 days`, `dec 31`, `noon`, `every weekday` and more.
 
+**🎙️ …or just say it**
+Tap the mic and say *"Submit report next Friday at 3 pm, hashtag work, priority high"*. Tideline fills in the date, time, tag and priority for you to check, then you tap **Add**.
+
 **🌊 A progress timeline on every task**
 Post updates like *"Draft done, waiting on feedback"*. Status changes and reschedules are logged automatically, so each task tells its own story.
 
 **📅 A calendar you can drag**
-Month and week views. Drag a task onto another day to reschedule it, or tap a day to plan it.
+Month and week views. Drag a task onto another day to reschedule it, or tap a day to plan it. Hide the sidebar for a full-screen calendar.
 
 **⏰ Reminders that actually reach you**
 Alerts pop up in the app while it's open. One tap sends a task to your **calendar app** (Apple, Google or Outlook), so your device reminds you even when Tideline is closed.
@@ -92,8 +95,9 @@ That's it. It works offline from now on.
 | `daily`, `every weekday`, `weekly`, `monthly` | Repeats |
 | `#work` | Tag |
 | `!p1` `!p2` `!p3` | Priority: high, medium, low |
+| 🎙️ *"hashtag work"*, *"priority high"*, *"3 p.m."* | The spoken versions work too |
 
-**Keyboard:** `N`, `/` or `⌘K` opens quick add · `Esc` closes a task
+**Keyboard:** `N`, `/` or `⌘K` opens quick add · `[` shows or hides the sidebar · `Esc` closes a task
 
 ## Privacy
 
@@ -102,6 +106,7 @@ That's it. It works offline from now on.
 | Where is my data? | Only in the app's storage on the device you're using (IndexedDB) |
 | Can visitors to the link see my tasks? | No. Everyone gets their own empty, local copy |
 | Does anything get sent online? | No. A strict Content-Security-Policy blocks all outside connections |
+| What about voice input? | The 🎙️ button uses your browser's built-in speech recognition, which may send the audio to Apple or Google to turn it into text. Tideline never stores or sends it. For fully on-device voice, use the 🎤 on your keyboard instead |
 | How do I back up? | **Settings → Export backup**, then keep the file somewhere safe (Files, iCloud Drive, Google Drive…) |
 
 Restored backups are validated and cleaned before use, and all text is shown as plain text, never run as code.

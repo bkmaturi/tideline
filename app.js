@@ -56,7 +56,7 @@ const REMINDS = [['', 'No reminder'], ['0', 'At time of task'], ['5', '5 minutes
   ['15', '15 minutes before'], ['30', '30 minutes before'], ['60', '1 hour before'], ['120', '2 hours before'], ['1440', '1 day before']];
 const PRIOS = { 0: 'No priority', 1: 'P1 · High', 2: 'P2 · Medium', 3: 'P3 · Low' };
 
-const DEFAULT_SETTINGS = { theme: 'auto', weekStart: 1, defaultRemind: 15, installHintHidden: false };
+const DEFAULT_SETTINGS = { theme: 'auto', weekStart: 1, defaultRemind: 15, installHintHidden: false, sidebar: 'open' };
 let state = { version: 1, tasks: [], settings: { ...DEFAULT_SETTINGS } };
 const ui = { view: 'today', calMode: 'month', calCursor: new Date(), selDay: ymd(new Date()), tag: null,
   status: 'open', search: '', openId: null, quickDate: null };
@@ -178,10 +178,27 @@ function commit() { save(); render(); }
 const DOW = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
+const NUM_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+/** Make dictated text parseable: "3 p.m." → "3pm", "hashtag work" → "#work", "priority high" → "!p1". */
+function normalizeSpoken(text) {
+  return String(text)
+    .replace(/\b([ap])\.\s?m\.?(?=\s|$|[,.!?])/gi, (_, x) => x.toLowerCase() + 'm')
+    .replace(/\b(\d{1,2})\s?o'?\s?clock\b/gi, '$1:00')
+    .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=\s?(?:am|pm)\b)/gi, (w) => NUM_WORDS[w.toLowerCase()])
+    .replace(/\b(?:hashtag|hash tag)\s+([\w-]+)/gi, '#$1')
+    .replace(/\bpriority\s+(one|1|high|urgent)\b/gi, '!p1')
+    .replace(/\bpriority\s+(two|2|medium)\b/gi, '!p2')
+    .replace(/\bpriority\s+(three|3|low)\b/gi, '!p3')
+    .replace(/\b(high priority|urgent)\b/gi, '!p1')
+    .replace(/\b(medium priority)\b/gi, '!p2')
+    .replace(/\b(low priority)\b/gi, '!p3')
+    .replace(/[.!?]+\s*$/, '');
+}
+
 /** Turn "Review report fri 3pm #work !p1" into structured fields. */
 function parseQuick(text, now = new Date()) {
   const out = { title: '', tags: [], priority: 0, due: null, time: null, repeat: null };
-  let s = ' ' + text + ' ';
+  let s = ' ' + normalizeSpoken(text) + ' ';
   const take = (re, fn) => { s = s.replace(re, (...m) => { fn(...m); return ' '; }); };
   const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
@@ -216,9 +233,14 @@ function parseQuick(text, now = new Date()) {
   });
   if (!out.due) take(/\s(next\s+|this\s+|on\s+)?(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|sday|urday)?(?=\s)/i, (_, mod, d) => {
     const target = DOW.indexOf(d.slice(0, 3).toLowerCase());
-    let diff = (target - base.getDay() + 7) % 7;
-    if (mod && /next/i.test(mod)) diff += diff === 0 ? 7 : 7;
-    setD(addDays(base, diff));
+    if (mod && /next/i.test(mod)) {
+      // "next fri" = that day in the following week
+      const ws = state.settings.weekStart;
+      const nextWeek = addDays(base, 7 - ((base.getDay() - ws + 7) % 7));
+      setD(addDays(nextWeek, (target - ws + 7) % 7));
+    } else {
+      setD(addDays(base, (target - base.getDay() + 7) % 7));
+    }
   });
   const mIdx = (m) => MONTHS.indexOf(m.slice(0, 3).toLowerCase());
   const fixYear = (m, d, y) => {
@@ -301,6 +323,8 @@ const ICONS = {
   upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
   copy: 'M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
   plus: 'M12 5v14M5 12h14',
+  sidebar: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18',
+  mic: 'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3',
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -379,7 +403,8 @@ function renderNav() {
   const side = document.getElementById('sidebar');
   const tags = allTags();
   fill(side, 
-    h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg?v=2', alt: '' }), 'Tideline'),
+    h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg?v=2', alt: '' }), 'Tideline',
+      h('button', { class: 'icon-btn collapse', type: 'button', 'aria-label': 'Hide sidebar', title: 'Hide sidebar ( [ )', onclick: () => setSidebar('closed') }, icon('sidebar'))),
     NAV.slice(0, 4).map((n) => btn(...n)),
     tags.length ? h('div', { class: 'nav-label' }, 'Tags') : null,
     tags.map(([g, n]) => h('button', {
@@ -679,6 +704,7 @@ function renderSettings(view) {
       h('p', { style: { marginTop: '12px', marginBottom: 0 } }, 'Storage: ', persisted)),
     h('div', { class: 'card' }, h('h2', null, 'Privacy'),
       h('p', null, 'No account, no server database, no analytics, no third-party code. Nothing you type ever leaves this device unless you export it yourself.'),
+      h('p', null, 'Voice input (the 🎤 in the task bar) uses your browser’s built-in speech recognition, which may send the audio to Apple or Google to turn it into text. Tideline itself never stores or sends it. For fully on-device voice, use the 🎤 on your keyboard instead.'),
       h('button', { class: 'btn danger', type: 'button', onclick: eraseAll }, icon('trash'), 'Erase all data on this device')),
   );
 }
@@ -865,6 +891,7 @@ async function importBackup(e) {
         weekStart: s.weekStart === 0 ? 0 : 1,
         defaultRemind: s.defaultRemind == null || isNaN(Number(s.defaultRemind)) ? null : Number(s.defaultRemind),
         installHintHidden: !!s.installHintHidden,
+        sidebar: s.sidebar === 'closed' ? 'closed' : 'open',
       };
     }
     applyTheme(); commit();
@@ -950,6 +977,69 @@ function setupQuick() {
   });
 }
 
+/* ---------------------------------------------------------------- sidebar */
+function setSidebar(v) {
+  state.settings.sidebar = v;
+  applySidebar();
+  save();
+  if (v === 'open') document.querySelector('.sidebar .nav-btn')?.focus();
+}
+function applySidebar() {
+  document.documentElement.setAttribute('data-sidebar', state.settings.sidebar === 'closed' ? 'closed' : 'open');
+}
+
+/* ------------------------------------------------------------------ voice */
+const SpeechRec = self.SpeechRecognition || self.webkitSpeechRecognition;
+let rec = null;
+function setupVoice() {
+  const btn = document.getElementById('mic');
+  const input = document.getElementById('quick-input');
+  const form = document.getElementById('quick');
+  btn.append(icon('mic'));
+  const stop = () => { btn.classList.remove('listening'); form.classList.remove('listening'); btn.setAttribute('aria-label', 'Add a task by voice'); rec = null; };
+  btn.addEventListener('click', () => {
+    if (rec) { rec.stop(); return; }
+    if (!SpeechRec) {
+      focusQuick();
+      toast('Use keyboard dictation', 'Tap the 🎤 on your on-screen keyboard and say your task, e.g. “Call mom tomorrow at 6 pm”.', [], 6000);
+      return;
+    }
+    const before = input.value ? input.value.trim() + ' ' : '';
+    rec = new SpeechRec();
+    rec.lang = navigator.language || 'en-US';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (e) => {
+      let txt = '';
+      for (const r of e.results) txt += r[0].transcript;
+      input.value = before + txt.trim();
+      renderQuickPreview();
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        toast('Microphone blocked', 'Allow microphone access for this site in your browser settings, or use keyboard dictation (🎤 on the keyboard).', [], 7000);
+      } else if (e.error === 'no-speech') {
+        toast('Didn’t catch that', 'Tap the mic and try again.');
+      } else if (e.error !== 'aborted') {
+        toast('Voice input unavailable', 'Try the 🎤 on your keyboard instead.');
+      }
+    };
+    rec.onend = () => {
+      stop();
+      if (input.value.trim()) { input.focus(); toast('Check and tap Add', 'Edit the text if needed — dates, times and #tags are already picked up.'); }
+    };
+    try {
+      rec.start();
+      btn.classList.add('listening'); form.classList.add('listening');
+      btn.setAttribute('aria-label', 'Stop listening');
+    } catch (err) {
+      stop();
+      toast('Voice input unavailable', 'Try the 🎤 on your keyboard instead.');
+    }
+  });
+}
+
 /* ------------------------------------------------------------------ theme */
 function applyTheme() {
   const th = state.settings.theme;
@@ -971,7 +1061,12 @@ async function boot() {
     toast('Storage unavailable', 'Private Browsing can block storage. Tasks may not be saved.', [], 0);
   }
   applyTheme();
+  applySidebar();
   setupQuick();
+  setupVoice();
+  const openBtn = document.getElementById('sidebar-open');
+  openBtn.append(icon('sidebar'));
+  openBtn.addEventListener('click', () => setSidebar('open'));
   render();
   checkReminders();
   setInterval(checkReminders, 20000);
@@ -982,11 +1077,12 @@ async function boot() {
     if (e.key === 'Escape' && ui.openId) { closeSheet(); return; }
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
     if (!typing && !e.metaKey && !e.ctrlKey && (e.key === 'n' || e.key === '/')) { e.preventDefault(); focusQuick(); }
+    if (!typing && e.key === '[') { e.preventDefault(); setSidebar(state.settings.sidebar === 'closed' ? 'open' : 'closed'); }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); focusQuick(); }
   });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
 }
 
 // Exposed for tests only.
-self.__tideline = { parseQuick, nextDue: (t) => nextDue(t) };
+self.__tideline = { parseQuick, normalizeSpoken, nextDue: (t) => nextDue(t) };
 boot();
