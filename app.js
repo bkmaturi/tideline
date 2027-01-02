@@ -30,9 +30,13 @@ function stampNow() { shadow = Sync.stampChanges(state, shadow); }
 /** After a merge or restore: accept the current tasks as-is, with their own times. */
 function resetShadow() { Sync.observeState(state); shadow = Sync.snapshot(state); }
 
-async function writeState() {
+let dbHandle = null;
+openDb().then((db) => { dbHandle = db; }).catch(() => {});
+function writeState() {
   stampNow();
-  const db = await openDb();
+  // Start the write synchronously when possible, so it still happens if the app is closing.
+  if (!dbHandle) return openDb().then((db) => { dbHandle = db; return writeState(); });
+  const db = dbHandle;
   return new Promise((res, rej) => {
     const tx = db.transaction(STORE, 'readwrite');
     tx.objectStore(STORE).put(state, 'state');
@@ -52,10 +56,14 @@ function storageError(e) {
   console.error(e);
   toast('Could not save', 'Your device storage may be full. Export a backup in Settings.');
 }
-window.addEventListener('pagehide', () => { if (saveTimer) writeState(); });
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden' && saveTimer) flushSave();
-});
+function saveOnExit() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer); saveTimer = null;
+  writeState().catch(() => {});
+}
+window.addEventListener('pagehide', saveOnExit);
+window.addEventListener('beforeunload', saveOnExit);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveOnExit(); });
 
 /* ------------------------------------------------------------------ model */
 const STATUSES = { planned: 'Planned', progress: 'In progress', done: 'Done' };
