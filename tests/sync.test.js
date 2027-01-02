@@ -113,4 +113,30 @@ console.log('13. Old backups without sync info merge safely (newer local edits w
   legacy.tasks.forEach(t => { t.mt = Object.fromEntries([...S.FIELDS, '$'].map(k => [k, t.created])); });
   ipad.merge(legacy); ok(ipad.get('T').title === 'new title' && ipad.get('L'), 'local newer kept, legacy task added'); }
 
+NOW += 25 * 3600000; // the simulated devices share one clock: move past test 13's fast clock
+
+console.log('14. Calendars: rename on one device, new calendar on the other');
+{ const cal = (id, name, p = {}) => ({ id, name, icon: '📅', color: '#000000', amounts: false, created: 1, mt: { name: 1, color: 1, icon: 1, amounts: 1, $: 1 }, ...p });
+  const base = { tasks: [], deleted: {}, calendars: [cal('personal', 'Personal'), cal('work', 'Work')], calDeleted: {} };
+  const ipad = new Device(base), phone = new Device(base);
+  phone.edit(s => { s.calendars.find(c => c.id === 'work').name = 'Career'; }); NOW += 10;
+  ipad.edit(s => { s.calendars.push(cal('study', 'Study', { created: NOW })); }); NOW += 10;
+  const m = (d, f) => { d.snap = S.stampChanges(d.state, d.snap); const r = S.mergeStates(d.state, f); Object.assign(d.state, { tasks: r.tasks, deleted: r.deleted, calendars: r.calendars, calDeleted: r.calDeleted }); d.snap = S.snapshot(d.state); };
+  m(ipad, phone.file()); m(phone, ipad.file());
+  const names = (d) => d.state.calendars.map(c => c.name).join();
+  ok(names(ipad) === 'Personal,Career,Study' && names(phone) === names(ipad), 'rename + new calendar on both (' + names(ipad) + ')');
+  console.log('15. Calendars: deleted on one device stays deleted; edited later comes back');
+  ipad.edit(s => { s.calendars = s.calendars.filter(c => c.id !== 'study'); }); NOW += 10;
+  m(phone, ipad.file()); ok(!phone.state.calendars.some(c => c.id === 'study'), 'deleted everywhere');
+  phone.edit(s => { s.calendars = s.calendars.filter(c => c.id !== 'work'); }); NOW += 10;
+  ipad.edit(s => { s.calendars.find(c => c.id === 'work').color = '#ff0000'; }); NOW += 10;
+  m(phone, ipad.file()); ok(phone.state.calendars.some(c => c.id === 'work' && c.color === '#ff0000'), 'edited after delete → restored'); }
+
+console.log('16. A task moved to another calendar on one device, renamed on the other');
+{ const [ipad, phone] = setup();
+  ipad.edit(s => { s.tasks[0].cal = 'vacation'; s.tasks[0].amount = 450; }); NOW += 10;
+  phone.edit(s => { s.tasks[0].title = 'Plan Goa trip'; }); NOW += 10;
+  sync(ipad, phone);
+  const t = ipad.get('T'); ok(t.cal === 'vacation' && t.amount === 450 && t.title === 'Plan Goa trip', 'calendar, amount and title all kept'); ok(same(ipad, phone), 'devices match'); }
+
 console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

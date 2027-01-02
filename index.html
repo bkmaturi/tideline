@@ -25,7 +25,7 @@
         <form id="quick" class="quick" autocomplete="off">
           <span class="quick-plus" aria-hidden="true">+</span>
           <input id="quick-input" type="text" enterkeyhint="done"
-            placeholder="Add a task… e.g. Review report fri 3pm #work !p1" aria-label="Quick add task">
+            placeholder="Add a task… e.g. Pay rent jan 15 @bills $1200" aria-label="Quick add task">
           <button id="mic" class="icon-btn mic" type="button" aria-label="Add a task by voice" title="Speak a task"></button>
           <button type="submit" class="btn primary">Add</button>
         </form>
@@ -38,6 +38,8 @@
   </div>
   <div id="scrim" class="scrim" hidden></div>
   <aside id="sheet" class="sheet" hidden aria-label="Task details"></aside>
+  <div id="modal-scrim" class="scrim modal-scrim" hidden></div>
+  <div id="modal" class="modal" role="dialog" aria-modal="true" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="shared.js"></script>
   <script src="sync.js"></script>

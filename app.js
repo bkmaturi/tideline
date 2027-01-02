@@ -72,10 +72,20 @@ const REMINDS = [['', 'No reminder'], ['0', 'At time of task'], ['5', '5 minutes
   ['15', '15 minutes before'], ['30', '30 minutes before'], ['60', '1 hour before'], ['120', '2 hours before'], ['1440', '1 day before']];
 const PRIOS = { 0: 'No priority', 1: 'P1 · High', 2: 'P2 · Medium', 3: 'P3 · Low' };
 
-const DEFAULT_SETTINGS = { theme: 'auto', weekStart: 1, defaultRemind: 15, installHintHidden: false, sidebar: 'open' };
-let state = { version: 2, tasks: [], deleted: {}, settings: { ...DEFAULT_SETTINGS } };
+const DEFAULT_SETTINGS = { theme: 'auto', weekStart: 1, defaultRemind: 15, installHintHidden: false, sidebar: 'open', openCal: 'all', currency: 'auto' };
+
+/* Calendars (categories). Starters use fixed ids and times so every device agrees on them. */
+const CAL_COLORS = ['#0F766E', '#2563EB', '#DB2777', '#D97706', '#7C3AED', '#16A34A', '#DC2626', '#475569'];
+const CAL_ICONS = ['🏠', '💼', '💳', '🏖️', '🎓', '💪', '❤️', '🛒', '✈️', '🎉', '📚', '🧘', '🐾', '🚗', '🏥', '⭐', '🎯', '🌱', '👶', '🎵'];
+const STARTER_CALS = [
+  { id: 'personal', name: 'Personal', icon: '🏠', color: '#0F766E', amounts: false, created: 1 },
+  { id: 'work', name: 'Work', icon: '💼', color: '#2563EB', amounts: false, created: 2 },
+  { id: 'bills', name: 'Bills', icon: '💳', color: '#DB2777', amounts: true, created: 3 },
+  { id: 'vacation', name: 'Vacation', icon: '🏖️', color: '#D97706', amounts: false, created: 4 },
+];
+let state = { version: 3, tasks: [], deleted: {}, calendars: [], calDeleted: {}, settings: { ...DEFAULT_SETTINGS } };
 const ui = { view: 'today', calMode: 'month', calCursor: new Date(), selDay: ymd(new Date()), tag: null,
-  status: 'open', search: '', openId: null, quickDate: null };
+  status: 'open', search: '', openId: null, quickDate: null, cal: 'all' };
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const isYmd = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -100,6 +110,48 @@ function normStamps(m, fallback) {
   return out;
 }
 
+function normCal(c) {
+  c = c && typeof c === 'object' ? c : {};
+  const created = posNum(c.created) || Date.now();
+  const mt = { $: posNum(c.mt && c.mt.$) || created };
+  for (const k of Sync.CAL_FIELDS) mt[k] = posNum(c.mt && c.mt[k]) || created;
+  return {
+    id: safeId(c.id),
+    name: str(c.name, 40).trim() || 'Calendar',
+    icon: str(c.icon, 16).trim() || '📅',
+    color: /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : CAL_COLORS[0],
+    amounts: !!c.amounts,
+    created, mt,
+  };
+}
+const starterCals = () => STARTER_CALS.map(normCal);
+const calById = (id) => state.calendars.find((c) => c.id === id);
+/** The calendar a task shows in (tasks whose calendar was deleted elsewhere fall back to the first one). */
+const calOf = (t) => calById(t.cal) || state.calendars[0];
+function defaultCalId() {
+  if (ui.cal !== 'all' && calById(ui.cal)) return ui.cal;
+  if (state.settings.openCal !== 'all' && calById(state.settings.openCal)) return state.settings.openCal;
+  return state.calendars[0].id;
+}
+const inCal = (t) => ui.cal === 'all' || calOf(t).id === ui.cal;
+
+/* money */
+const EUR = ['DE', 'FR', 'ES', 'IT', 'NL', 'BE', 'AT', 'IE', 'PT', 'FI', 'GR', 'SK', 'SI', 'LT', 'LV', 'EE', 'LU', 'MT', 'CY', 'HR'];
+const REGION_CUR = { US: 'USD', IN: 'INR', GB: 'GBP', CA: 'CAD', AU: 'AUD', NZ: 'NZD', JP: 'JPY', CN: 'CNY', SG: 'SGD', AE: 'AED',
+  CH: 'CHF', SE: 'SEK', NO: 'NOK', DK: 'DKK', MX: 'MXN', BR: 'BRL', ZA: 'ZAR', KR: 'KRW', HK: 'HKD', SA: 'SAR', MY: 'MYR', PH: 'PHP' };
+EUR.forEach((r) => { REGION_CUR[r] = 'EUR'; });
+const CURRENCIES = ['USD', 'INR', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'SGD', 'AED', 'JPY', 'CNY', 'CHF', 'MXN', 'BRL', 'ZAR', 'SAR', 'MYR', 'PHP', 'KRW', 'HKD', 'SEK', 'NOK', 'DKK'];
+function localeCurrency() {
+  const m = String(navigator.language || 'en-US').match(/-([A-Za-z]{2})\b/);
+  return REGION_CUR[m ? m[1].toUpperCase() : 'US'] || 'USD';
+}
+const currency = () => (CURRENCIES.includes(state.settings.currency) ? state.settings.currency : localeCurrency());
+function fmtMoney(n) {
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency(), maximumFractionDigits: n % 1 ? 2 : 0 }).format(n);
+  } catch { return currency() + ' ' + n; }
+}
+
 function normTask(t) {
   t = t && typeof t === 'object' ? t : {};
   return {
@@ -117,6 +169,8 @@ function normTask(t) {
       id: safeId(x.id), title: str(x.title, 300), done: !!x.done, t: posNum(x.t), c: posNum(x.c) })) : []),
     updates: uniqById(Array.isArray(t.updates) ? t.updates.filter((u) => u && typeof u === 'object').map((u) => ({
       id: safeId(u.id), at: posNum(u.at) || Date.now(), text: str(u.text, 5000), auto: !!u.auto })) : []),
+    cal: typeof t.cal === 'string' && /^[\w-]{1,64}$/.test(t.cal) ? t.cal : 'personal',
+    amount: typeof t.amount === 'number' && isFinite(t.amount) && t.amount >= 0 ? Math.round(t.amount * 100) / 100 : null,
     created: posNum(t.created) || Date.now(),
     mt: normStamps(t.mt, posNum(t.created) || Date.now()),
     gone: normMap(t.gone),
@@ -228,18 +282,24 @@ function normalizeSpoken(text) {
     .replace(/\b(high priority|urgent)\b/gi, '!p1')
     .replace(/\b(medium priority)\b/gi, '!p2')
     .replace(/\b(low priority)\b/gi, '!p3')
+    .replace(/\b(?:in|on|to|for|under) (?:the |my )?([\w-]+) calendar\b/gi, '@$1')
     .replace(/[.!?]+\s*$/, '');
 }
 
 /** Turn "Review report fri 3pm #work !p1" into structured fields. */
 function parseQuick(text, now = new Date()) {
-  const out = { title: '', tags: [], priority: 0, due: null, time: null, repeat: null };
+  const out = { title: '', tags: [], priority: 0, due: null, time: null, repeat: null, calName: null, amount: null };
   let s = ' ' + normalizeSpoken(text) + ' ';
   const take = (re, fn) => { s = s.replace(re, (...m) => { fn(...m); return ' '; }); };
   const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
   take(/\s#([\w-]+)(?=\s)/g, (_, g) => out.tags.push(g.toLowerCase()));
   take(/\s!p?([1-3])(?=\s)/gi, (_, g) => { out.priority = Number(g); });
+  take(/\s@([\w-]+)(?=\s)/, (_, g) => { out.calName = g.toLowerCase(); });
+  take(/\s[$₹€£¥]\s?(\d[\d,]*(?:\.\d{1,2})?)(?=\s)/, (_, n) => { out.amount = Number(n.replace(/,/g, '')); });
+  if (out.amount == null) {
+    take(/\s(\d[\d,]*(?:\.\d{1,2})?)\s?(?:dollars?|bucks|rupees?|rs\.?|inr|usd|euros?|eur|pounds?|gbp)(?=\s)/i, (_, n) => { out.amount = Number(n.replace(/,/g, '')); });
+  }
 
   take(/\s(every\s+day|daily|every\s+weekday|weekdays|every\s+week|weekly|every\s+month|monthly)(?=\s)/i, (_, g) => {
     g = g.toLowerCase();
@@ -324,7 +384,7 @@ function h(tag, props, ...kids) {
     else if (k === 'value') value = v;
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
     else if (k === 'dataset') Object.assign(el.dataset, v);
-    else if (k === 'style') Object.assign(el.style, v);
+    else if (k === 'style') for (const [sk, sv] of Object.entries(v)) { if (sk.startsWith('--')) el.style.setProperty(sk, sv); else el.style[sk] = sv; }
     else el.setAttribute(k, v === true ? '' : v);
   }
   for (const c of kids.flat(Infinity)) {
@@ -469,6 +529,8 @@ function taskRow(t, { showDate = true } = {}) {
   h('div', { class: 'body' },
     h('div', { class: 'title' }, t.title || 'Untitled task'),
     h('div', { class: 'meta' },
+      h('span', { class: 'calname', style: { '--cc': calOf(t).color } }, calOf(t).icon + ' ' + calOf(t).name),
+      t.amount != null ? h('span', { class: 'amt' }, fmtMoney(t.amount)) : null,
       t.status === 'progress' ? h('span', { class: 'chip', style: { color: 'var(--progress)' } }, 'In progress') : null,
       showDate && t.due ? h('span', { class: late ? 'late' : '' }, fmtDate(t.due)) : null,
       t.time ? h('span', { class: late ? 'late' : '' }, icon('clock'), fmtTime(t.time)) : null,
@@ -508,13 +570,16 @@ function emptyState(title, text, withExamples) {
 
 function addSamples() {
   const t = today(), tm = ymd(addDays(new Date(), 1)), nx = ymd(addDays(new Date(), 4));
-  const a = addTask({ title: 'Plan the week', due: t, time: '09:00', priority: 2, tags: ['personal'], status: 'progress',
+  const a = addTask({ title: 'Plan the week', due: t, time: '09:00', priority: 2, tags: ['weekly'], status: 'progress', cal: 'work',
     subtasks: [{ title: 'Review calendar', done: true }, { title: 'Pick top 3 goals' }, { title: 'Block focus time' }] });
   logUpdate(a, 'Calendar reviewed — two meetings can move to Thursday.');
-  addTask({ title: 'Send project update', due: tm, time: '15:00', priority: 1, tags: ['work'] });
+  addTask({ title: 'Send project update', due: tm, time: '15:00', priority: 1, tags: ['report'], cal: 'work' });
   addTask({ title: 'Water the plants', due: t, repeat: 'weekly', tags: ['home'] });
   addTask({ title: 'Book dentist appointment', due: nx, priority: 3, tags: ['health'] });
   addTask({ title: 'Read a chapter', tags: ['personal'] });
+  addTask({ title: 'Phone bill', due: ymd(addDays(new Date(), 3)), cal: 'bills', amount: 45, repeat: 'monthly' });
+  addTask({ title: 'Credit card payment', due: ymd(addDays(new Date(), 6)), cal: 'bills', amount: 260, priority: 1 });
+  addTask({ title: 'Book flights', due: ymd(addDays(new Date(), 10)), cal: 'vacation', subtasks: [{ title: 'Compare prices' }, { title: 'Pick seats' }] });
   commit();
 }
 
@@ -575,6 +640,10 @@ function renderAll(view) {
   const tags = allTags();
   view.append(
     h('div', { class: 'filters' }, search),
+    h('div', { class: 'filters' },
+      [{ id: 'all', icon: '🌊', name: 'All calendars' }, ...state.calendars].map((c) => h('button', {
+        type: 'button', class: 'chip btnchip calchip' + (ui.cal === c.id ? ' on' : ''), style: c.color ? { '--cc': c.color } : {},
+        onclick: () => { ui.cal = c.id; render(); } }, c.icon + ' ' + c.name))),
     h('div', { class: 'filters' }, statusChip('open', 'Open'), statusChip('progress', 'In progress'), statusChip('done', 'Done'), statusChip('any', 'All'),
       tags.length ? h('span', { style: { width: '8px' } }) : null,
       tags.map(([g]) => h('button', { type: 'button', class: 'chip btnchip' + (ui.tag === g ? ' on' : ''),
@@ -584,7 +653,7 @@ function renderAll(view) {
   function renderList() {
     const q = ui.search.trim().toLowerCase();
     const list = state.tasks.filter((t) =>
-      (ui.status === 'any' || (ui.status === 'open' ? t.status !== 'done' : t.status === ui.status)) &&
+      inCal(t) && (ui.status === 'any' || (ui.status === 'open' ? t.status !== 'done' : t.status === ui.status)) &&
       (!ui.tag || t.tags.includes(ui.tag)) &&
       (!q || [t.title, t.notes, ...t.tags, ...t.subtasks.map((s) => s.title), ...t.updates.map((u) => u.text)].join(' ').toLowerCase().includes(q)),
     ).sort(ui.status === 'done' ? (a, b) => (b.completed || 0) - (a.completed || 0) : byWhen);
@@ -598,9 +667,11 @@ function renderAll(view) {
 let dragEndedAt = 0;
 function calChip(t) {
   const chip = h('div', {
-    class: 'cchip s-' + t.status + (isOverdue(t) ? ' late' : ''), title: t.title,
+    class: 'cchip s-' + t.status + (isOverdue(t) ? ' late' : ''), title: calOf(t).name + ': ' + t.title,
+    style: { '--cc': calOf(t).color },
     onclick: (e) => { e.stopPropagation(); if (Date.now() - dragEndedAt > 350) openSheet(t.id); },
-  }, t.time ? h('span', { class: 't' }, fmtTime(t.time)) : null, t.title || 'Untitled');
+  }, t.time ? h('span', { class: 't' }, fmtTime(t.time)) : null, t.title || 'Untitled',
+  t.amount != null ? h('span', { class: 'camt' }, fmtMoney(t.amount)) : null);
   enableDrag(chip, t);
   return chip;
 }
@@ -637,8 +708,68 @@ function enableDrag(chip, t) {
   });
 }
 
+/* Wallet of calendar cards */
+function monthBounds() {
+  const n = new Date();
+  return [ymd(new Date(n.getFullYear(), n.getMonth(), 1)), ymd(new Date(n.getFullYear(), n.getMonth() + 1, 0))];
+}
+function walletCard(cal) {
+  const id = cal ? cal.id : 'all';
+  const tasks = state.tasks.filter((t) => !cal || calOf(t).id === id);
+  const open = tasks.filter((t) => t.status !== 'done');
+  const [m0, m1] = monthBounds();
+  const month = tasks.filter((t) => t.due && t.due >= m0 && t.due <= m1);
+  const next = open.filter((t) => t.due && t.due >= today()).sort(byWhen)[0];
+  const nextTxt = next ? `Next: ${next.title || 'Untitled'} · ${fmtDate(next.due)}` : open.length ? `${plural(open.length, 'task')}, no dates` : 'All clear';
+  let big, sub, pct;
+  if (cal && cal.amounts) {
+    const total = month.reduce((a, t) => a + (t.amount || 0), 0);
+    const unpaid = month.filter((t) => t.status !== 'done').reduce((a, t) => a + (t.amount || 0), 0);
+    big = fmtMoney(unpaid); sub = nextTxt; pct = total ? (total - unpaid) / total : 0;
+  } else if (!cal) {
+    const wk = open.filter((t) => t.due && t.due >= today() && t.due <= ymd(addDays(new Date(), 6))).length;
+    big = plural(open.length, 'open task'); sub = `${wk} due in the next 7 days`;
+    pct = month.length ? month.filter((t) => t.status === 'done').length / month.length : 0;
+  } else {
+    big = plural(open.length, 'open task'); sub = nextTxt;
+    pct = month.length ? month.filter((t) => t.status === 'done').length / month.length : 0;
+  }
+  const sel = ui.cal === id;
+  return h('div', {
+    class: 'wcard' + (cal ? '' : ' all') + (sel ? ' sel' : ''), role: 'button', tabindex: '0',
+    'aria-pressed': sel ? 'true' : 'false', style: cal ? { '--cc': cal.color } : {},
+    onclick: () => { ui.cal = id; render(); },
+    onkeydown: (e) => { if (e.key === 'Enter') { ui.cal = id; render(); } },
+  },
+  h('div', { class: 'wt' }, h('span', { class: 'wi' }, cal ? cal.icon : '🌊'), h('span', { class: 'wn' }, cal ? cal.name : 'All calendars'),
+    cal && sel ? h('button', { class: 'wedit', type: 'button', 'aria-label': 'Edit ' + cal.name, title: 'Edit calendar',
+      onclick: (e) => { e.stopPropagation(); openCalEditor(cal.id); } }, '✎') : null),
+  h('div', { class: 'ws' }, sub),
+  h('div', { class: 'wb' }, big, cal && cal.amounts ? h('small', null, ' due this month') : null),
+  h('div', { class: 'wbar' }, h('i', { style: { width: Math.round(pct * 100) + '%' } })));
+}
+function walletStrip() {
+  if (ui.cal !== 'all' && !calById(ui.cal)) ui.cal = 'all';
+  const strip = h('div', { class: 'wallet', role: 'toolbar', 'aria-label': 'Calendars', onscroll: (e) => { ui.walletX = e.target.scrollLeft; } },
+    walletCard(null), state.calendars.map(walletCard),
+    h('button', { class: 'wadd', type: 'button', 'aria-label': 'New calendar', title: 'New calendar', onclick: () => openCalEditor(null) }, '+'));
+  // keep the strip where it was, and make sure the chosen card is fully in view
+  requestAnimationFrame(() => {
+    strip.scrollLeft = ui.walletX || 0;
+    const sel = strip.querySelector('.wcard.sel');
+    if (sel) {
+      const l = sel.offsetLeft, r = l + sel.offsetWidth; // the strip is the card's offsetParent
+      if (l < strip.scrollLeft) strip.scrollLeft = l - 8;
+      else if (r > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = r - strip.clientWidth + 8;
+      ui.walletX = strip.scrollLeft;
+    }
+  });
+  return strip;
+}
+
 function renderCalendar(view) {
   view.classList.add('wide');
+  view.append(walletStrip());
   const cur = ui.calCursor;
   const ws = state.settings.weekStart;
   const isWeek = ui.calMode === 'week';
@@ -667,7 +798,7 @@ function renderCalendar(view) {
       h('button', { type: 'button', class: isWeek ? 'on' : '', onclick: () => { ui.calMode = 'week'; ui.calCursor = parseYmd(ui.selDay); render(); } }, 'Week'))));
 
   const byDay = new Map();
-  for (const t of state.tasks) if (t.due) { if (!byDay.has(t.due)) byDay.set(t.due, []); byDay.get(t.due).push(t); }
+  for (const t of state.tasks) if (t.due && inCal(t)) { if (!byDay.has(t.due)) byDay.set(t.due, []); byDay.get(t.due).push(t); }
   for (const l of byDay.values()) l.sort((a, b) => (a.status === 'done') - (b.status === 'done') || byWhen(a, b));
 
   const grid = h('div', { class: 'cal' + (isWeek ? ' week' : '') });
@@ -723,6 +854,20 @@ function renderSettings(view) {
         h('button', { class: 'btn', type: 'button', onclick: () => mergeInput.click() }, icon('download'), 'Merge from file'), mergeInput),
       h('p', { style: { marginTop: '12px', marginBottom: 0 } },
         `Last sent: ${ago(state.settings.lastSent)} · Last merged: ${ago(state.settings.lastMerge)}. To make both devices match, send the merged file back the other way.`)),
+    h('div', { class: 'card' }, h('h2', null, 'Calendars'),
+      h('p', null, 'Group tasks into calendars like Work, Bills or Vacation. The Calendar screen shows them as cards — tap one to see only its tasks, or “All calendars” for everything together.'),
+      h('div', { class: 'cal-list' }, state.calendars.map((c) => h('div', { class: 'cal-row', style: { '--cc': c.color } },
+        h('span', { class: 'dot' }), h('span', { class: 'nm' }, c.icon + ' ' + c.name),
+        h('span', { class: 'ct' }, plural(state.tasks.filter((t) => calOf(t).id === c.id && t.status !== 'done').length, 'open task') + (c.amounts ? ' · amounts' : '')),
+        h('button', { class: 'btn small', type: 'button', onclick: () => openCalEditor(c.id) }, 'Edit')))),
+      h('div', { class: 'row', style: { marginTop: '12px' } },
+        h('button', { class: 'btn', type: 'button', onclick: () => openCalEditor(null) }, icon('plus'), 'New calendar'),
+        h('label', { class: 'field' }, h('span', null, 'Calendar screen opens with'),
+          h('select', { value: calById(s.openCal) ? s.openCal : 'all', onchange: (e) => { s.openCal = e.target.value; ui.cal = e.target.value; commit(); } },
+            h('option', { value: 'all' }, '🌊 All calendars'), state.calendars.map((c) => h('option', { value: c.id }, c.icon + ' ' + c.name)))),
+        h('label', { class: 'field' }, h('span', null, 'Currency'),
+          h('select', { value: CURRENCIES.includes(s.currency) ? s.currency : 'auto', onchange: (e) => { s.currency = e.target.value; commit(); } },
+            h('option', { value: 'auto' }, `Automatic (${localeCurrency()})`), CURRENCIES.map((c) => h('option', { value: c }, c)))))),
     h('div', { class: 'card' }, h('h2', null, 'Appearance'), h('p', null, 'Calm teal on warm paper, or a dark mode for evenings.'),
       h('div', { class: 'row' },
         h('label', { class: 'field' }, h('span', null, 'Theme'),
@@ -815,6 +960,13 @@ function openSheet(id) {
   const tagsIn = h('input', { class: 'input', value: t.tags.join(', '), placeholder: 'work, home',
     onchange: (e) => { t.tags = normTask({ tags: e.target.value.split(/[,\s]+/).map((x) => x.replace(/^#/, '')) }).tags; e.target.value = t.tags.join(', '); touch(); } });
 
+  const calSel = h('select', { value: calOf(t).id, onchange: (e) => { t.cal = e.target.value; touch(); openSheet(id); } },
+    state.calendars.map((c) => h('option', { value: c.id }, c.icon + ' ' + c.name)));
+  const showAmount = calOf(t).amounts || t.amount != null;
+  const amountIn = h('input', { class: 'input', type: 'number', inputmode: 'decimal', min: '0', step: '0.01', placeholder: '0.00',
+    value: t.amount == null ? '' : String(t.amount),
+    onchange: (e) => { const v = parseFloat(e.target.value); t.amount = isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null; touch(); } });
+
   // subtasks
   const subWrap = h('div');
   const renderSubs = () => {
@@ -859,6 +1011,8 @@ function openSheet(id) {
       h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, icon('x'))),
     title, notes,
     h('div', { class: 'grid' },
+      h('label', { class: 'field' + (showAmount ? '' : ' full') }, h('span', null, 'Calendar'), calSel),
+      showAmount ? h('label', { class: 'field' }, h('span', null, 'Amount (' + currency() + ')'), amountIn) : null,
       h('label', { class: 'field' }, h('span', null, 'Date'), dateIn),
       h('label', { class: 'field' }, h('span', null, 'Time'), timeIn),
       h('label', { class: 'field' }, h('span', null, 'Reminder'), remindSel),
@@ -883,6 +1037,90 @@ function closeSheet() {
   document.getElementById('scrim').hidden = true;
 }
 function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 400) + 'px'; }
+
+/* --------------------------------------------------------- calendar editor */
+function closeModal() { document.getElementById('modal').hidden = true; document.getElementById('modal-scrim').hidden = true; }
+function showModal(...kids) {
+  const m = document.getElementById('modal');
+  fill(m, kids);
+  m.hidden = false; document.getElementById('modal-scrim').hidden = false;
+  const f = m.querySelector('input, button'); if (f) f.focus();
+}
+
+function openCalEditor(id) {
+  const cal = id ? calById(id) : null;
+  const draft = cal ? { ...cal } : { name: '', icon: CAL_ICONS[4], color: CAL_COLORS[state.calendars.length % CAL_COLORS.length], amounts: false };
+  const suggestions = [['Work', '💼', '#2563EB', false], ['Bills', '💳', '#DB2777', true], ['Vacation', '🏖️', '#D97706', false],
+    ['Health', '💪', '#16A34A', false], ['Study', '🎓', '#7C3AED', false], ['Home', '🏠', '#0F766E', false], ['Shopping', '🛒', '#DC2626', true]]
+    .filter(([n]) => !state.calendars.some((c) => c.name.toLowerCase() === n.toLowerCase()));
+  const name = h('input', { class: 'input', value: draft.name, placeholder: 'e.g. Work, Bills, Vacation', maxlength: '40', 'aria-label': 'Calendar name',
+    oninput: (e) => { draft.name = e.target.value; preview(); } });
+  const prev = h('div', { class: 'wcard demo' });
+  const preview = () => {
+    prev.style.setProperty('--cc', draft.color);
+    fill(prev, h('div', { class: 'wt' }, h('span', { class: 'wi' }, draft.icon), h('span', { class: 'wn' }, draft.name || 'New calendar')),
+      h('div', { class: 'ws' }, draft.amounts ? 'Next: Phone bill · Tue' : 'Next: your first task'), h('div', { class: 'wb' }, draft.amounts ? fmtMoney(0) : '0 open tasks'),
+      h('div', { class: 'wbar' }, h('i', { style: { width: '0%' } })));
+    icons.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.textContent === draft.icon));
+    colors.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.c === draft.color));
+  };
+  const icons = h('div', { class: 'icon-grid' }, CAL_ICONS.map((ic) => h('button', { type: 'button', 'aria-label': 'Icon ' + ic, onclick: () => { draft.icon = ic; preview(); } }, ic)));
+  const colors = h('div', { class: 'swatches' }, CAL_COLORS.map((c) => h('button', { type: 'button', dataset: { c }, style: { '--cc': c }, 'aria-label': 'Color ' + c, onclick: () => { draft.color = c; preview(); } })));
+  const amounts = h('input', { type: 'checkbox', checked: draft.amounts, onchange: (e) => { draft.amounts = e.target.checked; preview(); } });
+  const save = () => {
+    const nm = draft.name.trim();
+    if (!nm) { name.focus(); toast('Name needed', 'Give the calendar a name.'); return; }
+    if (state.calendars.some((c) => c.id !== id && c.name.toLowerCase() === nm.toLowerCase())) { toast('Name taken', 'Another calendar already has that name.'); return; }
+    if (cal) Object.assign(cal, { name: nm.slice(0, 40), icon: draft.icon, color: draft.color, amounts: draft.amounts });
+    else { const c = normCal({ id: uid(), name: nm, icon: draft.icon, color: draft.color, amounts: draft.amounts, created: Date.now() }); state.calendars.push(c); ui.cal = c.id; }
+    closeModal(); commit();
+  };
+  showModal(
+    h('h2', null, cal ? 'Edit calendar' : 'New calendar'),
+    !cal && suggestions.length ? h('div', { class: 'suggest' }, h('span', null, 'Quick start:'), suggestions.map(([n, ic, col, am]) =>
+      h('button', { type: 'button', class: 'chip btnchip', onclick: () => { Object.assign(draft, { name: n, icon: ic, color: col, amounts: am }); name.value = n; amounts.checked = am; preview(); } }, ic + ' ' + n))) : null,
+    prev,
+    h('label', { class: 'field' }, h('span', null, 'Name'), name),
+    h('div', { class: 'field' }, h('span', null, 'Icon'), icons),
+    h('div', { class: 'field' }, h('span', null, 'Color'), colors),
+    h('label', { class: 'toggle' }, amounts, h('span', null, h('b', null, 'Track amounts'), h('br'), h('small', null, 'Adds an amount to tasks and shows the monthly total. Great for bills and budgets.'))),
+    h('div', { class: 'modal-actions' },
+      cal && state.calendars.length > 1 ? h('button', { class: 'btn danger', type: 'button', onclick: () => confirmDeleteCal(cal) }, icon('trash'), 'Delete') : null,
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn', type: 'button', onclick: closeModal }, 'Cancel'),
+      h('button', { class: 'btn primary', type: 'button', onclick: save }, cal ? 'Save' : 'Create')),
+  );
+  preview();
+}
+
+function confirmDeleteCal(cal) {
+  const tasks = state.tasks.filter((t) => calOf(t).id === cal.id);
+  const others = state.calendars.filter((c) => c.id !== cal.id);
+  const finish = () => {
+    state.calendars = others;
+    if (ui.cal === cal.id) ui.cal = 'all';
+    if (state.settings.openCal === cal.id) state.settings.openCal = 'all';
+    closeModal(); commit();
+    toast('Calendar deleted', cal.icon + ' ' + cal.name);
+  };
+  if (!tasks.length) { if (confirm(`Delete the “${cal.name}” calendar?`)) finish(); return; }
+  const target = h('select', null, others.map((c) => h('option', { value: c.id }, c.icon + ' ' + c.name)));
+  showModal(
+    h('h2', null, `Delete “${cal.name}”?`),
+    h('p', null, `It has ${plural(tasks.length, 'task')}. What should happen to them?`),
+    h('div', { class: 'field' }, h('span', null, 'Move them to'), target),
+    h('div', { class: 'modal-actions' },
+      h('button', { class: 'btn danger', type: 'button', onclick: () => {
+        if (!confirm(`Delete “${cal.name}” and its ${plural(tasks.length, 'task')}? This cannot be undone.`)) return;
+        const ids = new Set(tasks.map((t) => t.id));
+        state.tasks = state.tasks.filter((t) => !ids.has(t.id));
+        finish();
+      } }, 'Delete the tasks too'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn', type: 'button', onclick: () => openCalEditor(cal.id) }, 'Back'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => { for (const t of tasks) t.cal = target.value; finish(); } }, 'Move & delete')),
+  );
+}
 
 /* ------------------------------------------------------- calendar export */
 async function openIcs(which) {
@@ -909,8 +1147,8 @@ function downloadFile(blob, name) {
 /* ---------------------------------------------------------- backup & sync */
 function exportData() {
   stampNow();
-  const { tasks, deleted, settings } = state;
-  return JSON.stringify({ app: 'tideline', format: 2, exported: new Date().toISOString(), tasks, deleted, settings });
+  const { tasks, deleted, calendars, calDeleted, settings } = state;
+  return JSON.stringify({ app: 'tideline', format: 3, exported: new Date().toISOString(), tasks, deleted, calendars, calDeleted, settings });
 }
 
 async function shareFile(data, name, title) {
@@ -947,6 +1185,8 @@ async function readTidelineFile(e) {
     return {
       tasks: uniqById(data.tasks.slice(0, 20000).map(normTask)),
       deleted: normMap(data.deleted),
+      calendars: uniqById(Array.isArray(data.calendars) ? data.calendars.slice(0, 200).map(normCal) : []),
+      calDeleted: normMap(data.calDeleted),
       settings: data.settings && typeof data.settings === 'object' ? data.settings : null,
     };
   } catch {
@@ -959,9 +1199,12 @@ async function mergeFromFile(e) {
   const remote = await readTidelineFile(e);
   if (!remote) return;
   stampNow(); // make sure this device's latest edits take part
-  const { tasks, deleted, stats } = Sync.mergeStates(state, remote);
+  const { tasks, deleted, calendars, calDeleted, stats } = Sync.mergeStates(state, remote);
   state.tasks = tasks;
   state.deleted = deleted;
+  state.calendars = calendars.length ? calendars : starterCals();
+  state.calDeleted = calDeleted;
+  if (ui.cal !== 'all' && !calById(ui.cal)) ui.cal = 'all';
   state.settings.lastMerge = Date.now();
   resetShadow();
   commit();
@@ -978,6 +1221,9 @@ async function importBackup(e) {
   if (!confirm(`Replace the ${plural(state.tasks.length, 'task')} on this device with ${plural(data.tasks.length, 'task')} from the backup?\n\nTip: to combine both instead, use “Merge from file”.`)) return;
   state.tasks = data.tasks;
   state.deleted = data.deleted;
+  state.calendars = data.calendars.length ? data.calendars : starterCals();
+  state.calDeleted = data.calDeleted;
+  ui.cal = 'all';
   if (data.settings) {
     const s = data.settings;
     state.settings = {
@@ -1040,6 +1286,18 @@ function checkReminders() {
 /* --------------------------------------------------------------- quickbar */
 function focusQuick() { const i = document.getElementById('quick-input'); i.focus(); i.scrollIntoView({ block: 'nearest' }); }
 
+/** Which calendar a quick-add goes to: @name if given, else the one being viewed, else the default. */
+function resolveCal(p) {
+  if (p.calName) {
+    const n = p.calName.replace(/[-_]/g, ' ');
+    const c = state.calendars.find((x) => x.name.toLowerCase() === n || x.id === p.calName) ||
+      state.calendars.find((x) => x.name.toLowerCase().startsWith(n));
+    if (c) return { id: c.id };
+    return { id: defaultCalId(), unknown: p.calName };
+  }
+  return { id: defaultCalId() };
+}
+
 function renderQuickPreview() {
   const val = document.getElementById('quick-input').value;
   const p = parseQuick(val);
@@ -1051,6 +1309,10 @@ function renderQuickPreview() {
   if (p.time) chips.push(h('span', { class: 'chip accent' }, icon('clock'), fmtTime(p.time)));
   if (p.repeat) chips.push(h('span', { class: 'chip accent' }, icon('repeat'), REPEATS[p.repeat]));
   if (p.priority) chips.push(h('span', { class: 'chip accent' }, PRIOS[p.priority]));
+  if (p.amount != null) chips.push(h('span', { class: 'chip accent' }, fmtMoney(p.amount)));
+  const rc = resolveCal(p);
+  if (rc.unknown) chips.push(h('span', { class: 'chip', style: { color: 'var(--overdue)' } }, `No calendar “${rc.unknown}”`));
+  else { const c = calById(rc.id); chips.unshift(h('span', { class: 'chip calchip on', style: { '--cc': c.color } }, c.icon + ' ' + c.name)); }
   p.tags.forEach((g) => chips.push(h('span', { class: 'chip accent' }, '#' + g)));
   fill(box, ...(val.trim() || ui.quickDate ? chips : []));
 }
@@ -1064,7 +1326,9 @@ function setupQuick() {
     const p = parseQuick(input.value);
     if (!p.title) { input.focus(); return; }
     if (!p.due && ui.quickDate) p.due = ui.quickDate;
-    const t = addTask({ title: p.title, due: p.due, time: p.time, priority: p.priority, tags: p.tags, repeat: p.repeat });
+    const rc = resolveCal(p);
+    if (rc.unknown) p.title += ' @' + rc.unknown; // keep what was typed rather than lose it
+    const t = addTask({ title: p.title, due: p.due, time: p.time, priority: p.priority, tags: p.tags, repeat: p.repeat, cal: rc.id, amount: p.amount });
     input.value = ''; ui.quickDate = null; renderQuickPreview();
     toast('Task added', `${t.title}${t.due ? ' · ' + fmtDate(t.due) : ''}${t.time ? ' ' + fmtTime(t.time) : ''}`, [['Open', () => openSheet(t.id)]]);
   });
@@ -1147,12 +1411,16 @@ async function boot() {
   try {
     const saved = await loadState();
     if (saved && Array.isArray(saved.tasks)) {
-      state = { version: 2, tasks: uniqById(saved.tasks.map(normTask)), deleted: normMap(saved.deleted), settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) } };
+      state = { version: 3, tasks: uniqById(saved.tasks.map(normTask)), deleted: normMap(saved.deleted),
+        calendars: uniqById(Array.isArray(saved.calendars) ? saved.calendars.map(normCal) : []), calDeleted: normMap(saved.calDeleted),
+        settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) } };
     }
   } catch (e) {
     console.error(e);
     toast('Storage unavailable', 'Private Browsing can block storage. Tasks may not be saved.', [], 0);
   }
+  if (!state.calendars.length) state.calendars = starterCals();
+  ui.cal = calById(state.settings.openCal) ? state.settings.openCal : 'all';
   resetShadow();
   applyTheme();
   applySidebar();
@@ -1167,7 +1435,9 @@ async function boot() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkReminders(); render(); } });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
   document.getElementById('scrim').addEventListener('click', closeSheet);
+  document.getElementById('modal-scrim').addEventListener('click', closeModal);
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !document.getElementById('modal').hidden) { closeModal(); return; }
     if (e.key === 'Escape' && ui.openId) { closeSheet(); return; }
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
     if (!typing && !e.metaKey && !e.ctrlKey && (e.key === 'n' || e.key === '/')) { e.preventDefault(); focusQuick(); }

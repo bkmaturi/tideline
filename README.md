@@ -34,13 +34,16 @@ Plans come in waves. Tideline keeps them calm.
 Your tasks never leave your device. There's no account, no server database, no analytics and no third-party code. The app can't send your data anywhere, even if it wanted to.
 
 **✍️ Type like you talk**
-`Review report fri 3pm #work !p1` becomes a task due Friday at 3 PM, tagged *work*, high priority. Tideline also understands `tomorrow`, `next mon`, `in 3 days`, `dec 31`, `noon`, `every weekday` and more.
+`Review report fri 3pm @work !p1` becomes a task in your Work calendar, due Friday at 3 PM, high priority. `Pay rent jan 15 @bills $1200` goes to Bills with its amount. Tideline also understands `tomorrow`, `next mon`, `in 3 days`, `dec 31`, `noon`, `every weekday` and more.
 
 **🎙️ …or just say it**
 Tap the mic and say *"Submit report next Friday at 3 pm, hashtag work, priority high"*. Tideline fills in the date, time, tag and priority for you to check, then you tap **Add**.
 
 **🌊 A progress timeline on every task**
 Post updates like *"Draft done, waiting on feedback"*. Status changes and reschedules are logged automatically, so each task tells its own story.
+
+**💳 Virtual calendars, like cards in a wallet**
+Keep separate calendars for Work, Bills, Vacation or anything else, then see them all together in one. The Calendar screen shows each one as a card with what's next and how far along you are. Bills can carry amounts, so the card shows what's still due this month. Tap a card to see just that calendar, or pick one to always open with.
 
 **📅 A calendar you can drag**
 Month and week views. Drag a task onto another day to reschedule it, or tap a day to plan it. Hide the sidebar for a full-screen calendar.
@@ -55,14 +58,14 @@ Send a sync file from one device to another (AirDrop is perfect between Apple de
 iPad, iPhone, Android, Mac, Windows or Linux: install it from the browser and it opens in its own window with its own icon. No internet needed after the first visit, and no app store.
 
 **🪶 Tiny and dependency-free**
-Plain HTML, CSS and JavaScript: no frameworks, no build step and nothing to update. The whole app is under 100 KB.
+Plain HTML, CSS and JavaScript: no frameworks, no build step and nothing to update. The whole app is about 40 KB to download (smaller than most single photos).
 
 ## A look inside
 
 <table>
   <tr>
     <td width="50%"><img src="docs/today.png" alt="Today view with progress bar"><br><sub><b>Today</b>: overdue, due today and in progress, at a glance</sub></td>
-    <td width="50%"><img src="docs/calendar.png" alt="Month calendar"><br><sub><b>Calendar</b>: drag tasks between days</sub></td>
+    <td width="50%"><img src="docs/calendar.png" alt="Month calendar"><br><sub><b>Calendar</b>: your calendars as cards, drag tasks between days</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/task.png" alt="Task details with steps and updates"><br><sub><b>Task details</b>: steps, reminders, repeats and the progress timeline</sub></td>
@@ -103,6 +106,7 @@ How the merge decides:
 | Each device added steps or progress updates | All of them are kept |
 | A task was deleted on one device | It's deleted on the other too, unless it was edited there *after* the delete |
 | The same file is merged twice | Nothing changes |
+| Calendars were renamed, added or deleted | Same rules: the latest change to each calendar wins |
 
 ## Quick-add cheat sheet
 
@@ -115,7 +119,9 @@ How the merge decides:
 | `daily`, `every weekday`, `weekly`, `monthly` | Repeats |
 | `#work` | Tag |
 | `!p1` `!p2` `!p3` | Priority: high, medium, low |
-| 🎙️ *"hashtag work"*, *"priority high"*, *"3 p.m."* | The spoken versions work too |
+| `@bills`, `@work` | Which calendar (the start of the name is enough) |
+| `$1200`, `₹500`, `45 dollars` | Amount, for calendars that track amounts |
+| 🎙️ *"hashtag work"*, *"priority high"*, *"in the bills calendar"* | The spoken versions work too |
 
 **Keyboard:** `N`, `/` or `⌘K` opens quick add · `[` shows or hides the sidebar · `Esc` closes a task
 
