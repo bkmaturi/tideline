@@ -1,6 +1,7 @@
 /* Tideline — private, offline planner. All data stays on this device (IndexedDB). */
 'use strict';
 const { ymd, parseYmd, addDays, pad, buildIcs } = self.Shared;
+const Sync = self.TidelineSync;
 
 /* ---------------------------------------------------------------- storage */
 const DB_NAME = 'tideline', STORE = 'kv';
@@ -23,7 +24,14 @@ async function loadState() {
   });
 }
 let saveTimer = null;
+let shadow = new Map(); // snapshot of the last saved tasks, to detect what changed
+/** Record "last edited" times for everything changed since the last save. */
+function stampNow() { shadow = Sync.stampChanges(state, shadow); }
+/** After a merge or restore: accept the current tasks as-is, with their own times. */
+function resetShadow() { Sync.observeState(state); shadow = Sync.snapshot(state); }
+
 async function writeState() {
+  stampNow();
   const db = await openDb();
   return new Promise((res, rej) => {
     const tx = db.transaction(STORE, 'readwrite');
@@ -57,7 +65,7 @@ const REMINDS = [['', 'No reminder'], ['0', 'At time of task'], ['5', '5 minutes
 const PRIOS = { 0: 'No priority', 1: 'P1 · High', 2: 'P2 · Medium', 3: 'P3 · Low' };
 
 const DEFAULT_SETTINGS = { theme: 'auto', weekStart: 1, defaultRemind: 15, installHintHidden: false, sidebar: 'open' };
-let state = { version: 1, tasks: [], settings: { ...DEFAULT_SETTINGS } };
+let state = { version: 2, tasks: [], deleted: {}, settings: { ...DEFAULT_SETTINGS } };
 const ui = { view: 'today', calMode: 'month', calCursor: new Date(), selDay: ymd(new Date()), tag: null,
   status: 'open', search: '', openId: null, quickDate: null };
 
@@ -67,6 +75,23 @@ const isHm = (s) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 const str = (s, max = 10000) => (typeof s === 'string' ? s : s == null ? '' : String(s)).slice(0, max);
 
 /** Coerce any object (e.g. from an imported backup) into a safe, well-formed task. */
+const safeId = (id) => (typeof id === 'string' && /^[\w-]{1,64}$/.test(id) ? id : uid());
+const posNum = (n) => (typeof n === 'number' && isFinite(n) && n > 0 ? n : 0);
+function uniqById(list) { const seen = new Set(); return list.filter((x) => !seen.has(x.id) && seen.add(x.id)); }
+/** A { id: time } map with only sane entries (tombstones). */
+function normMap(m) {
+  const out = {};
+  if (m && typeof m === 'object') for (const [k, v] of Object.entries(m).slice(0, 50000)) if (/^[\w-]{1,64}$/.test(k) && posNum(v)) out[k] = v;
+  return out;
+}
+/** Per-detail "last edited" times; older data without them counts as edited when created. */
+function normStamps(m, fallback) {
+  const out = { $: fallback };
+  const src = m && typeof m === 'object' ? m : {};
+  for (const k of [...Sync.FIELDS, '$']) out[k] = posNum(src[k]) || fallback;
+  return out;
+}
+
 function normTask(t) {
   t = t && typeof t === 'object' ? t : {};
   return {
@@ -80,10 +105,13 @@ function normTask(t) {
     remind: t.remind === null || t.remind === undefined || t.remind === '' || isNaN(Number(t.remind)) ? null : Math.max(0, Number(t.remind)),
     repeat: REPEATS[t.repeat] && t.repeat ? t.repeat : null,
     tags: Array.isArray(t.tags) ? [...new Set(t.tags.map((x) => str(x, 40).toLowerCase().replace(/[^\w-]/g, '')).filter(Boolean))] : [],
-    subtasks: Array.isArray(t.subtasks) ? t.subtasks.map((s) => ({ id: uid(), title: str(s && s.title, 300), done: !!(s && s.done) })) : [],
-    updates: Array.isArray(t.updates) ? t.updates.filter((u) => u && typeof u === 'object').map((u) => ({
-      id: uid(), at: Number(u.at) || Date.now(), text: str(u.text, 5000), auto: !!u.auto })) : [],
-    created: Number(t.created) || Date.now(),
+    subtasks: uniqById(Array.isArray(t.subtasks) ? t.subtasks.filter((x) => x && typeof x === 'object').map((x) => ({
+      id: safeId(x.id), title: str(x.title, 300), done: !!x.done, t: posNum(x.t), c: posNum(x.c) })) : []),
+    updates: uniqById(Array.isArray(t.updates) ? t.updates.filter((u) => u && typeof u === 'object').map((u) => ({
+      id: safeId(u.id), at: posNum(u.at) || Date.now(), text: str(u.text, 5000), auto: !!u.auto })) : []),
+    created: posNum(t.created) || Date.now(),
+    mt: normStamps(t.mt, posNum(t.created) || Date.now()),
+    gone: normMap(t.gone),
     completed: Number(t.completed) || null,
     remindedKey: typeof t.remindedKey === 'string' ? t.remindedKey : null,
     snooze: Number(t.snooze) || null,
@@ -675,9 +703,18 @@ function renderSettings(view) {
     persisted.textContent = p ? 'Protected — the device will keep your data.' : 'Standard — install the app to the Home Screen and export backups regularly.';
   }); else persisted.textContent = 'Unknown';
   const importInput = h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: importBackup });
+  const mergeInput = h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: mergeFromFile });
+  const ago = (ms) => (ms ? fmtStamp(ms) : 'never');
 
   view.append(
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Settings'), h('div', { class: 'sub' }, 'Everything stays on this device'))),
+    h('div', { class: 'card' }, h('h2', null, 'Sync between devices'),
+      h('p', null, 'Move your tasks between devices. No account or internet needed. Send a sync file (AirDrop works great between Apple devices), then on the other device choose “Merge from file”. Nothing is overwritten: new tasks from both devices are kept, and for each detail the most recent edit wins.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', type: 'button', onclick: sendForSync }, icon('upload'), 'Send to another device'),
+        h('button', { class: 'btn', type: 'button', onclick: () => mergeInput.click() }, icon('download'), 'Merge from file'), mergeInput),
+      h('p', { style: { marginTop: '12px', marginBottom: 0 } },
+        `Last sent: ${ago(state.settings.lastSent)} · Last merged: ${ago(state.settings.lastMerge)}. To make both devices match, send the merged file back the other way.`)),
     h('div', { class: 'card' }, h('h2', null, 'Appearance'), h('p', null, 'Calm teal on warm paper, or a dark mode for evenings.'),
       h('div', { class: 'row' },
         h('label', { class: 'field' }, h('span', null, 'Theme'),
@@ -700,7 +737,7 @@ function renderSettings(view) {
       h('p', null, 'Your tasks live only on this device. Save a backup file now and then (for example to Files, iCloud Drive or Google Drive) — it is the only copy outside this app.'),
       h('div', { class: 'row' },
         h('button', { class: 'btn', type: 'button', onclick: exportBackup }, icon('download'), 'Export backup'),
-        h('button', { class: 'btn', type: 'button', onclick: () => importInput.click() }, icon('upload'), 'Restore from backup'), importInput),
+        h('button', { class: 'btn', type: 'button', onclick: () => importInput.click() }, icon('upload'), 'Replace with backup'), importInput),
       h('p', { style: { marginTop: '12px', marginBottom: 0 } }, 'Storage: ', persisted)),
     h('div', { class: 'card' }, h('h2', null, 'Privacy'),
       h('p', null, 'No account, no server database, no analytics, no third-party code. Nothing you type ever leaves this device unless you export it yourself.'),
@@ -824,7 +861,7 @@ function openSheet(id) {
     h('div', { class: 'actions' },
       t.due ? h('button', { class: 'btn', type: 'button', onclick: () => openIcs(t.id) }, icon('calendar'), 'Add to Calendar') : null,
       h('button', { class: 'btn', type: 'button', onclick: () => {
-        const c = addTask({ ...t, id: uid(), title: t.title + ' (copy)', status: 'planned', completed: null, updates: [], created: Date.now(), remindedKey: null });
+        const c = addTask({ ...t, id: uid(), title: t.title + ' (copy)', status: 'planned', completed: null, updates: [], created: Date.now(), remindedKey: null, mt: null, gone: null });
         openSheet(c.id);
       } }, icon('copy'), 'Duplicate')),
     h('div', { class: 'created' }, 'Created ' + fmtStamp(t.created) + (t.completed ? ' · Completed ' + fmtStamp(t.completed) : '')),
@@ -861,50 +898,98 @@ function downloadFile(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-/* ---------------------------------------------------------------- backup */
-async function exportBackup() {
-  const data = JSON.stringify({ app: 'tideline', exported: new Date().toISOString(), ...state }, null, 2);
-  const name = `tideline-backup-${today()}.json`;
-  const file = new File([data], name, { type: 'application/json' });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
-  }
-  downloadFile(file, name);
+/* ---------------------------------------------------------- backup & sync */
+function exportData() {
+  stampNow();
+  const { tasks, deleted, settings } = state;
+  return JSON.stringify({ app: 'tideline', format: 2, exported: new Date().toISOString(), tasks, deleted, settings });
 }
 
-async function importBackup(e) {
+async function shareFile(data, name, title) {
+  const file = new File([data], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
+  }
+  downloadFile(file, name);
+  return true;
+}
+
+async function exportBackup() {
+  await shareFile(exportData(), `tideline-backup-${today()}.json`, 'Tideline backup');
+}
+
+async function sendForSync() {
+  const d = new Date();
+  const name = `tideline-sync-${today()}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  if (await shareFile(exportData(), name, 'Tideline sync')) {
+    state.settings.lastSent = Date.now(); save(); render();
+    toast('Sync file ready', 'On the other device: Settings → Merge from file, then pick this file.', [], 7000);
+  }
+}
+
+/** Read and check a Tideline file; returns its data or shows an error. */
+async function readTidelineFile(e) {
   const f = e.target.files && e.target.files[0];
   e.target.value = '';
-  if (!f) return;
-  if (f.size > 20 * 1024 * 1024) { toast('File too large', 'That does not look like a Tideline backup.'); return; }
+  if (!f) return null;
+  if (f.size > 20 * 1024 * 1024) { toast('File too large', 'That does not look like a Tideline file.'); return null; }
   try {
     const data = JSON.parse(await f.text());
     if (!data || !Array.isArray(data.tasks)) throw new Error('bad');
-    const tasks = data.tasks.slice(0, 20000).map(normTask);
-    if (!confirm(`Replace the ${plural(state.tasks.length, 'task')} on this device with ${plural(tasks.length, 'task')} from the backup?`)) return;
-    state.tasks = tasks;
-    if (data.settings && typeof data.settings === 'object') {
-      const s = data.settings;
-      state.settings = {
-        ...DEFAULT_SETTINGS,
-        theme: ['auto', 'light', 'dark'].includes(s.theme) ? s.theme : 'auto',
-        weekStart: s.weekStart === 0 ? 0 : 1,
-        defaultRemind: s.defaultRemind == null || isNaN(Number(s.defaultRemind)) ? null : Number(s.defaultRemind),
-        installHintHidden: !!s.installHintHidden,
-        sidebar: s.sidebar === 'closed' ? 'closed' : 'open',
-      };
-    }
-    applyTheme(); commit();
-    toast('Backup restored', plural(tasks.length, 'task') + ' loaded.');
+    return {
+      tasks: uniqById(data.tasks.slice(0, 20000).map(normTask)),
+      deleted: normMap(data.deleted),
+      settings: data.settings && typeof data.settings === 'object' ? data.settings : null,
+    };
   } catch {
-    toast('Could not restore', 'That file is not a valid Tideline backup.');
+    toast('Could not read file', 'That file is not a Tideline backup or sync file.');
+    return null;
   }
+}
+
+async function mergeFromFile(e) {
+  const remote = await readTidelineFile(e);
+  if (!remote) return;
+  stampNow(); // make sure this device's latest edits take part
+  const { tasks, deleted, stats } = Sync.mergeStates(state, remote);
+  state.tasks = tasks;
+  state.deleted = deleted;
+  state.settings.lastMerge = Date.now();
+  resetShadow();
+  commit();
+  const parts = [];
+  if (stats.added) parts.push(plural(stats.added, 'new task'));
+  if (stats.updated) parts.push(plural(stats.updated, 'task') + ' updated');
+  if (stats.removed) parts.push(plural(stats.removed, 'task') + ' removed');
+  toast('Merged', parts.length ? parts.join(' · ') + '.' : 'Already up to date. Nothing changed.', [], 6000);
+}
+
+async function importBackup(e) {
+  const data = await readTidelineFile(e);
+  if (!data) return;
+  if (!confirm(`Replace the ${plural(state.tasks.length, 'task')} on this device with ${plural(data.tasks.length, 'task')} from the backup?\n\nTip: to combine both instead, use “Merge from file”.`)) return;
+  state.tasks = data.tasks;
+  state.deleted = data.deleted;
+  if (data.settings) {
+    const s = data.settings;
+    state.settings = {
+      ...state.settings,
+      theme: ['auto', 'light', 'dark'].includes(s.theme) ? s.theme : 'auto',
+      weekStart: s.weekStart === 0 ? 0 : 1,
+      defaultRemind: s.defaultRemind == null || isNaN(Number(s.defaultRemind)) ? null : Number(s.defaultRemind),
+    };
+  }
+  resetShadow();
+  applyTheme(); commit();
+  toast('Backup restored', plural(data.tasks.length, 'task') + ' loaded.');
 }
 
 function eraseAll() {
   if (!confirm('Erase every task on this device? This cannot be undone. Export a backup first if unsure.')) return;
   if (!confirm('Really erase everything?')) return;
   state.tasks = [];
+  state.deleted = {}; // a fresh start: merging from another device later brings its tasks back
+  resetShadow();
   commit();
   toast('All data erased');
 }
@@ -1054,12 +1139,13 @@ async function boot() {
   try {
     const saved = await loadState();
     if (saved && Array.isArray(saved.tasks)) {
-      state = { version: 1, tasks: saved.tasks.map(normTask), settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) } };
+      state = { version: 2, tasks: uniqById(saved.tasks.map(normTask)), deleted: normMap(saved.deleted), settings: { ...DEFAULT_SETTINGS, ...(saved.settings || {}) } };
     }
   } catch (e) {
     console.error(e);
     toast('Storage unavailable', 'Private Browsing can block storage. Tasks may not be saved.', [], 0);
   }
+  resetShadow();
   applyTheme();
   applySidebar();
   setupQuick();
@@ -1084,5 +1170,5 @@ async function boot() {
 }
 
 // Exposed for tests only.
-self.__tideline = { parseQuick, normalizeSpoken, nextDue: (t) => nextDue(t) };
+self.__tideline = { parseQuick, normalizeSpoken, exportData, get state() { return state; }, nextDue: (t) => nextDue(t) };
 boot();

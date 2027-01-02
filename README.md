@@ -48,6 +48,9 @@ Month and week views. Drag a task onto another day to reschedule it, or tap a da
 **⏰ Reminders that actually reach you**
 Alerts pop up in the app while it's open. One tap sends a task to your **calendar app** (Apple, Google or Outlook), so your device reminds you even when Tideline is closed.
 
+**🔄 Sync between your devices, with no account**
+Send a sync file from one device to another (AirDrop is perfect between Apple devices) and tap **Merge from file**. Nothing is overwritten: new tasks from both sides are kept, and for every detail of a task the most recent edit wins. Edit the date on your iPad and the title on your phone, and you get both.
+
 **✈️ Works offline, installs like an app, anywhere**
 iPad, iPhone, Android, Mac, Windows or Linux: install it from the browser and it opens in its own window with its own icon. No internet needed after the first visit, and no app store.
 
@@ -82,7 +85,24 @@ Open **[bkmaturi.github.io/tideline](https://bkmaturi.github.io/tideline/)**, th
 
 That's it. It works offline from now on.
 
-> 💡 Each device keeps its own private copy of your tasks, and they don't sync, by design. To move tasks between devices, use **Settings → Export backup** on one and **Restore from backup** on the other.
+> 💡 Each device keeps its own private copy of your tasks. To bring devices together, use **Settings → Sync between devices**.
+
+## Syncing devices
+
+1. On the device with the changes: **Settings → Send to another device** → AirDrop (or Quick Share, email, Files…).
+2. On the other device: save the file, then **Settings → Merge from file** and pick it.
+3. To make both devices match, send the merged file back the same way.
+
+How the merge decides:
+
+| If… | Then… |
+|---|---|
+| Each device added different tasks | Both devices get all of them |
+| Different details of one task were edited (date here, title there) | Both edits are kept |
+| The same detail was edited on both | The most recent edit wins |
+| Each device added steps or progress updates | All of them are kept |
+| A task was deleted on one device | It's deleted on the other too, unless it was edited there *after* the delete |
+| The same file is merged twice | Nothing changes |
 
 ## Quick-add cheat sheet
 
@@ -107,6 +127,7 @@ That's it. It works offline from now on.
 | Can visitors to the link see my tasks? | No. Everyone gets their own empty, local copy |
 | Does anything get sent online? | No. A strict Content-Security-Policy blocks all outside connections |
 | What about voice input? | The 🎙️ button uses your browser's built-in speech recognition, which may send the audio to Apple or Google to turn it into text. Tideline never stores or sends it. For fully on-device voice, use the 🎤 on your keyboard instead |
+| Does syncing upload anything? | No. The sync file goes straight from one device to another, however you choose to send it |
 | How do I back up? | **Settings → Export backup**, then keep the file somewhere safe (Files, iCloud Drive, Google Drive…) |
 
 Restored backups are validated and cleaned before use, and all text is shown as plain text, never run as code.
@@ -118,11 +139,14 @@ index.html            app shell
 styles.css            theme: calm teal on warm paper, plus dark mode
 app.js                tasks, quick-add parser, views, calendar, reminders
 shared.js             date helpers + calendar file (.ics) builder
+sync.js               merge logic: per-detail "latest edit wins", tombstones for deletes
 sw.js                 service worker: offline cache + calendar (.ics) files
 manifest.webmanifest  Home Screen name and icon
 ```
 
 Run it locally: `python3 -m http.server 8000`, then open http://localhost:8000.
+
+Run the sync tests: `node tests/sync.test.js`
 
 ## Still simmering
 
